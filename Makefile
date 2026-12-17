@@ -6,9 +6,9 @@ CFLAGS  ?= -O2 -g
 LDLIBS  := -pthread
 
 BUILD   := build
-SRC     := src/log.c
+SRC     := src/rle.c src/container.c src/log.c
 MAIN    := src/main.c
-TESTS   :=
+TESTS   := test_rle
 
 OBJ      := $(SRC:src/%.c=$(BUILD)/%.o)
 TSAN_OBJ := $(SRC:src/%.c=$(BUILD)/tsan/%.o)
@@ -30,6 +30,7 @@ $(BUILD)/test_%: tests/test_%.c $(OBJ) | $(BUILD)
 
 test: pccomp $(TESTS:%=$(BUILD)/%)
 	@for t in $(TESTS); do echo "== $$t"; ./$(BUILD)/$$t || exit 1; done
+	@echo "== integration"; sh tests/integration.sh ./pccomp
 
 # ThreadSanitizer build of every unit test (matters from Phase 2 on).
 $(BUILD)/tsan/%.o: src/%.c src/*.h | $(BUILD)/tsan

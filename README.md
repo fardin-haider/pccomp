@@ -3,7 +3,7 @@
 Parallel chunked run-length file compressor (CSE323, Option 1).
 Design and phase plan: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Status: Phase 0 (setup). Nothing to run yet.
+Status: Phase 1 (single-threaded baseline). Threads arrive in Phases 2 and 3.
 
 ## Build and test
 
