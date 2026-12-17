@@ -36,12 +36,15 @@ static void sem_wait_retry(sem_t *s)
         ;
 }
 
-/* Record the first error. Locking: takes results_mutex. */
-static void set_error(Pipeline *p, int err)
+/* Record the first error and its errno (0 if none applies).
+ * Locking: takes results_mutex. */
+static void set_error(Pipeline *p, int err, int sys_errno)
 {
     pthread_mutex_lock(&p->results_mutex);
-    if (!p->error)
+    if (!p->error) {
         p->error = err;
+        p->sys_errno = sys_errno;
+    }
     pthread_mutex_unlock(&p->results_mutex);
 }
 
@@ -87,13 +90,14 @@ static void *producer_main(void *arg)
             c->data = malloc(p->chunk_size);
         if (!c || !c->data) {
             free(c);
-            set_error(p, PIPE_ERR_NOMEM);
+            set_error(p, PIPE_ERR_NOMEM, 0);
             break;
         }
+        errno = 0;
         n = read_full(p->in, c->data, p->chunk_size);
         if (ferror(p->in) || n == 0) {
             if (ferror(p->in))
-                set_error(p, PIPE_ERR_IO);
+                set_error(p, PIPE_ERR_READ, errno);   /* errno is per-thread */
             free(c->data);
             free(c);
             break;
@@ -197,9 +201,10 @@ static void run_writer(Pipeline *p)
         /* File I/O happens outside the critical section. After an error we
          * keep collecting results (and freeing them) so nothing blocks. */
         if (!draining) {
+            errno = 0;
             if (pcc_write_record(p->out, r.method, (uint32_t)r.raw_len,
                                  r.payload, (uint32_t)r.out_len) != 0)
-                set_error(p, PIPE_ERR_IO);
+                set_error(p, PIPE_ERR_WRITE, errno);
             else
                 p->out_bytes += PCC_RECORD_HDR + r.out_len;
         }
@@ -218,12 +223,15 @@ int pipeline_compress(Pipeline *p)
     int rc = PIPE_ERR_NOMEM, have_bb = 0, have_window = 0, have_sync = 0;
 
     p->in_bytes = p->out_bytes = p->total_chunks = 0;
-    p->error = p->eof = p->started_workers = 0;
+    p->error = p->eof = p->started_workers = p->sys_errno = 0;
     p->results = NULL;
     p->per_worker = NULL;
 
-    if (pcc_write_header(p->out) != 0)
-        return PIPE_ERR_IO;
+    errno = 0;
+    if (pcc_write_header(p->out) != 0) {
+        p->sys_errno = errno;
+        return PIPE_ERR_WRITE;
+    }
     p->out_bytes = PCC_MAGIC_LEN;
 
     workers = calloc((size_t)p->nworkers, sizeof *workers);
@@ -269,6 +277,18 @@ int pipeline_compress(Pipeline *p)
     for (int i = 0; i < p->started_workers; i++)
         pthread_join(workers[i], NULL);
     rc = p->error;
+
+    /* All threads are joined, so the end record needs no locking. A chunk
+     * count above UINT32_MAX would need a 16 TiB input at the 4 KiB minimum. */
+    if (rc == PIPE_OK) {
+        errno = 0;
+        if (pcc_write_end(p->out, (uint32_t)p->total_chunks, p->in_bytes) != 0) {
+            p->sys_errno = errno;
+            rc = PIPE_ERR_WRITE;
+        } else {
+            p->out_bytes += PCC_END_LEN;
+        }
+    }
 
 out:
     if (have_sync) {

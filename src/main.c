@@ -1,6 +1,6 @@
-/* pccomp entry point. Phase 3: compress runs the threaded pipeline
- * (src/pipeline.c); -s keeps the Phase 1 single-threaded loop as the
- * correctness baseline. Phase 4 adds --version and the remaining polish. */
+/* pccomp entry point: option parsing, dispatch, error messages and stats.
+ * compress runs the threaded pipeline (src/pipeline.c); -s keeps the Phase 1
+ * single-threaded loop as the correctness baseline. decompress is serial. */
 
 #include "container.h"
 #include "log.h"
@@ -11,8 +11,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#define PCCOMP_VERSION "1.0.0"
 
 enum { EXIT_USAGE = 1, EXIT_IO = 2, EXIT_CORRUPT = 3, EXIT_INTERNAL = 4 };
 
@@ -21,13 +25,34 @@ enum { EXIT_USAGE = 1, EXIT_IO = 2, EXIT_CORRUPT = 3, EXIT_INTERNAL = 4 };
 #define MAX_CHUNK_KIB     65536
 #define MAX_THREADS       64
 #define MAX_WINDOW        1024
+#define WORKERS_PER_LINE  4
+
+typedef struct Job {
+    const char *in_path, *out_path;
+    FILE       *in, *out;
+    size_t      chunk;                  /* bytes */
+    int         threads;
+    size_t      window;
+    size_t      in_bytes, out_bytes, nchunks;
+    size_t     *per_worker;             /* threaded compress only */
+} Job;
 
 static void usage(FILE *to)
 {
     fprintf(to,
         "usage: pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] INPUT OUTPUT\n"
         "       pccomp decompress [-v] INPUT OUTPUT\n"
-        "       pccomp --help\n");
+        "       pccomp --help | --version\n"
+        "\n"
+        "options:\n"
+        "  -t THREADS    worker threads, 1-%d (default: online CPUs)\n"
+        "  -c CHUNK_KiB  chunk size in KiB, %d-%d (default: %d)\n"
+        "  -w WINDOW     max chunks in flight, 1-%d (default: 2 x threads)\n"
+        "  -s            single-threaded baseline, no pipeline (for comparison)\n"
+        "  -v            print sizes, ratio, per-worker chunk counts and time to stderr\n"
+        "\n"
+        "exit codes: 0 ok, 1 usage error, 2 I/O error, 3 corrupt input, 4 internal error\n",
+        MAX_THREADS, MIN_CHUNK_KIB, MAX_CHUNK_KIB, DEFAULT_CHUNK_KIB, MAX_WINDOW);
 }
 
 static double now_sec(void)
@@ -50,13 +75,24 @@ static size_t read_full(FILE *f, unsigned char *buf, size_t n)
     return got;
 }
 
+static int read_error(const Job *j, int err)
+{
+    log_error("cannot read %s: %s", j->in_path, strerror(err ? err : EIO));
+    return EXIT_IO;
+}
+
+static int write_error(const Job *j, int err)
+{
+    log_error("cannot write %s: %s", j->out_path, strerror(err ? err : EIO));
+    return EXIT_IO;
+}
+
 /* Single-threaded compressor (Phase 1, selected with -s): the correctness
  * baseline that the threaded pipeline's output must match byte for byte. */
-static int compress_serial(FILE *in, FILE *out, size_t chunk, size_t *in_bytes,
-                       size_t *out_bytes, size_t *nchunks)
+static int compress_serial(Job *j)
 {
-    unsigned char *buf = malloc(chunk);
-    unsigned char *scratch = malloc(RLE_MAX_ENCODED(chunk));
+    unsigned char *buf = malloc(j->chunk);
+    unsigned char *scratch = malloc(RLE_MAX_ENCODED(j->chunk));
     int rc = 0;
 
     if (!buf || !scratch) {
@@ -64,68 +100,122 @@ static int compress_serial(FILE *in, FILE *out, size_t chunk, size_t *in_bytes,
         rc = EXIT_INTERNAL;
         goto done;
     }
-    if (pcc_write_header(out) != 0) {
-        rc = EXIT_IO;
+    errno = 0;
+    if (pcc_write_header(j->out) != 0) {
+        rc = write_error(j, errno);
         goto done;
     }
-    *out_bytes = PCC_MAGIC_LEN;
+    j->out_bytes = PCC_MAGIC_LEN;
 
     for (;;) {
-        size_t n = read_full(in, buf, chunk);
         unsigned char method;
         const unsigned char *payload;
-        size_t plen;
+        size_t n, plen;
 
-        if (ferror(in)) {
-            log_error("read error: %s", strerror(errno));
-            rc = EXIT_IO;
+        errno = 0;
+        n = read_full(j->in, buf, j->chunk);
+        if (ferror(j->in)) {
+            rc = read_error(j, errno);
             goto done;
         }
         if (n == 0)
             break;
         pcc_pack_chunk(buf, n, scratch, &method, &payload, &plen);
-        if (pcc_write_record(out, method, (uint32_t)n, payload, (uint32_t)plen) != 0) {
-            rc = EXIT_IO;
+        errno = 0;
+        if (pcc_write_record(j->out, method, (uint32_t)n, payload, (uint32_t)plen) != 0) {
+            rc = write_error(j, errno);
             goto done;
         }
-        *in_bytes += n;
-        *out_bytes += PCC_RECORD_HDR + plen;
-        (*nchunks)++;
-        if (n < chunk)
+        j->in_bytes += n;
+        j->out_bytes += PCC_RECORD_HDR + plen;
+        j->nchunks++;
+        if (n < j->chunk)
             break;
     }
+    errno = 0;
+    if (pcc_write_end(j->out, (uint32_t)j->nchunks, j->in_bytes) != 0) {
+        rc = write_error(j, errno);
+        goto done;
+    }
+    j->out_bytes += PCC_END_LEN;
 done:
     free(buf);
     free(scratch);
     return rc;
 }
 
-static int do_decompress(FILE *in, FILE *out, size_t *in_bytes,
-                         size_t *out_bytes, size_t *nchunks)
+/* Run the threaded pipeline and turn its result into an exit code. */
+static int compress_threaded(Job *j)
+{
+    Pipeline p = { 0 };
+    int rc;
+
+    p.in = j->in;
+    p.out = j->out;
+    p.chunk_size = j->chunk;
+    p.nworkers = j->threads;
+    p.window_size = j->window;
+    p.fail_chunk = -1;                  /* test hook off */
+    rc = pipeline_compress(&p);
+    j->in_bytes = p.in_bytes;
+    j->out_bytes = p.out_bytes;
+    j->nchunks = p.total_chunks;
+    j->per_worker = p.per_worker;       /* main frees it */
+
+    switch (rc) {
+    case PIPE_OK:        return 0;
+    case PIPE_ERR_READ:  return read_error(j, p.sys_errno);
+    case PIPE_ERR_WRITE: return write_error(j, p.sys_errno);
+    case PIPE_ERR_NOMEM: log_error("out of memory"); return EXIT_INTERNAL;
+    default:             log_error("could not start %d threads", j->threads);
+                         return EXIT_INTERNAL;
+    }
+}
+
+static int corrupt(const Job *j, const char *why)
+{
+    log_error("%s: corrupt input at record %zu (byte offset %zu): %s",
+              j->in_path, j->nchunks, j->in_bytes, why);
+    return EXIT_CORRUPT;
+}
+
+static int do_decompress(Job *j)
 {
     unsigned char *dst = NULL;
     size_t dst_cap = 0;
-    int rc = pcc_read_header(in);
+    const char *why = NULL;
+    int rc;
 
-    if (rc == PCC_ERR_CORRUPT) {
-        log_error("not a .pcc file (bad magic)");
-        return EXIT_CORRUPT;
-    }
+    errno = 0;
+    rc = pcc_read_header(j->in, &why);
+    if (rc == PCC_ERR_CORRUPT)
+        return corrupt(j, why);
     if (rc != PCC_OK)
-        return EXIT_IO;
-    *in_bytes = PCC_MAGIC_LEN;
+        return read_error(j, errno);
+    j->in_bytes = PCC_MAGIC_LEN;
 
     for (;;) {
         PccRecord rec;
-        rc = pcc_read_record(in, &rec);
-        if (rc == PCC_EOF) {
-            rc = 0;
+        errno = 0;
+        rc = pcc_read_record(j->in, &rec);
+        if (rc == PCC_END) {
+            if (rec.raw_len != j->nchunks || rec.end_total != j->out_bytes)
+                rc = corrupt(j, "end record does not match the data (chunk count or size)");
+            else
+                rc = 0;
+            j->in_bytes += PCC_END_LEN;
             break;
         }
-        if (rc != PCC_OK) {
-            if (rc == PCC_ERR_CORRUPT)
-                log_error("corrupt record %zu", *nchunks);
-            rc = rc == PCC_ERR_CORRUPT ? EXIT_CORRUPT : EXIT_IO;
+        if (rc == PCC_EOF) {
+            rc = corrupt(j, "missing end record (file is truncated)");
+            break;
+        }
+        if (rc == PCC_ERR_IO) {
+            rc = read_error(j, errno);
+            break;
+        }
+        if (rc == PCC_ERR_CORRUPT) {
+            rc = corrupt(j, rec.why);
             break;
         }
         if (rec.raw_len > dst_cap) {
@@ -141,18 +231,18 @@ static int do_decompress(FILE *in, FILE *out, size_t *in_bytes,
         }
         if (pcc_unpack_record(&rec, dst) != PCC_OK) {
             free(rec.payload);
-            log_error("corrupt record %zu", *nchunks);
-            rc = EXIT_CORRUPT;
+            rc = corrupt(j, "RLE payload does not decode to exactly raw_len bytes");
             break;
         }
         free(rec.payload);
-        if (fwrite(dst, 1, rec.raw_len, out) != rec.raw_len) {
-            rc = EXIT_IO;
+        errno = 0;
+        if (fwrite(dst, 1, rec.raw_len, j->out) != rec.raw_len) {
+            rc = write_error(j, errno);
             break;
         }
-        *in_bytes += PCC_RECORD_HDR + rec.payload_len;
-        *out_bytes += rec.raw_len;
-        (*nchunks)++;
+        j->in_bytes += PCC_RECORD_HDR + rec.payload_len;
+        j->out_bytes += rec.raw_len;
+        j->nchunks++;
     }
     free(dst);
     return rc;
@@ -178,54 +268,52 @@ static int default_threads(void)
     return n > MAX_THREADS ? MAX_THREADS : (int)n;
 }
 
-/* Run the threaded pipeline and map its result to an exit code. */
-static int compress_threaded(FILE *in, FILE *out, size_t chunk, int threads,
-                             size_t window, size_t *in_bytes, size_t *out_bytes,
-                             size_t *nchunks)
+/* Verbose report in the format of docs/ARCHITECTURE.md §6. */
+static void report(const Job *j, int compress, int serial, double elapsed)
 {
-    Pipeline p = { 0 };
-    int rc;
-
-    p.in = in;
-    p.out = out;
-    p.chunk_size = chunk;
-    p.nworkers = threads;
-    p.window_size = window;
-    p.fail_chunk = -1;
-    rc = pipeline_compress(&p);
-    *in_bytes = p.in_bytes;
-    *out_bytes = p.out_bytes;
-    *nchunks = p.total_chunks;
-
-    if (rc == PIPE_OK && p.per_worker) {
-        char line[MAX_THREADS * 24] = "";
-        size_t len = 0;
-        for (int i = 0; i < threads && len < sizeof line; i++)
-            len += (size_t)snprintf(line + len, sizeof line - len,
-                                    "%sworker %d: %zu chunks",
-                                    i ? "   " : "", i, p.per_worker[i]);
-        log_verbose("%s", line);
+    log_verbose("%zu bytes -> %zu bytes (ratio %.3f), %zu chunks",
+                j->in_bytes, j->out_bytes,
+                j->in_bytes ? (double)j->out_bytes / (double)j->in_bytes : 0.0,
+                j->nchunks);
+    if (compress && serial)
+        log_verbose("threads=1 (serial baseline, no pipeline) chunk=%zuKiB",
+                    j->chunk / 1024);
+    else if (compress)
+        log_verbose("threads=%d chunk=%zuKiB window=%zu",
+                    j->threads, j->chunk / 1024, j->window);
+    if (j->per_worker) {
+        for (int i = 0; i < j->threads; i += WORKERS_PER_LINE) {
+            char line[256];
+            size_t len = 0;
+            for (int k = i; k < j->threads && k < i + WORKERS_PER_LINE; k++)
+                len += (size_t)snprintf(line + len, sizeof line - len,
+                                        "%sworker %d: %zu chunks",
+                                        k > i ? "   " : "", k, j->per_worker[k]);
+            log_verbose("%s", line);
+        }
     }
-    free(p.per_worker);
-
-    switch (rc) {
-    case PIPE_OK:        return 0;
-    case PIPE_ERR_IO:    return EXIT_IO;     /* main prints "I/O error" */
-    case PIPE_ERR_NOMEM: log_error("out of memory"); return EXIT_INTERNAL;
-    default:             log_error("could not start threads"); return EXIT_INTERNAL;
+    log_verbose("elapsed %.3f s", elapsed);
+    {
+        struct rusage ru;                /* ru_maxrss is in KiB on Linux */
+        if (getrusage(RUSAGE_SELF, &ru) == 0)
+            log_verbose("peak memory %.1f MiB", (double)ru.ru_maxrss / 1024.0);
     }
 }
 
 int main(int argc, char **argv)
 {
-    size_t chunk_kib = DEFAULT_CHUNK_KIB, window = 0;
-    int compress, opt, rc, threads = 0, serial = 0;
-    size_t in_bytes = 0, out_bytes = 0, nchunks = 0;
-    FILE *in, *out;
-    double t0;
+    Job j = { 0 };
+    size_t chunk_kib = DEFAULT_CHUNK_KIB;
+    int compress, opt, rc, serial = 0, out_is_regular = 0;
+    struct stat in_st, out_st;
+    double t0, elapsed;
 
     if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
         usage(stdout);
+        return 0;
+    }
+    if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
+        printf("pccomp %s (.pcc format %s)\n", PCCOMP_VERSION, PCC_MAGIC);
         return 0;
     }
     if (argc < 2) {
@@ -237,36 +325,36 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "decompress") == 0)
         compress = 0;
     else {
-        usage(stderr);
+        log_error("unknown command '%s' (try --help)", argv[1]);
         return EXIT_USAGE;
     }
 
     /* Parse options after the subcommand. */
     argc--;
     argv++;
-    while ((opt = getopt(argc, argv, compress ? "t:c:w:sv" : "v")) != -1) {
+    while ((opt = getopt(argc, argv, compress ? "t:c:w:svh" : "vh")) != -1) {
         long v;
         switch (opt) {
         case 'c':
             if ((v = parse_range(optarg, MIN_CHUNK_KIB, MAX_CHUNK_KIB)) < 0) {
-                log_error("-c must be %d..%d KiB", MIN_CHUNK_KIB, MAX_CHUNK_KIB);
+                log_error("-c must be a number from %d to %d (KiB)", MIN_CHUNK_KIB, MAX_CHUNK_KIB);
                 return EXIT_USAGE;
             }
             chunk_kib = (size_t)v;
             break;
         case 't':
             if ((v = parse_range(optarg, 1, MAX_THREADS)) < 0) {
-                log_error("-t must be 1..%d", MAX_THREADS);
+                log_error("-t must be a number from 1 to %d", MAX_THREADS);
                 return EXIT_USAGE;
             }
-            threads = (int)v;
+            j.threads = (int)v;
             break;
         case 'w':
             if ((v = parse_range(optarg, 1, MAX_WINDOW)) < 0) {
-                log_error("-w must be 1..%d", MAX_WINDOW);
+                log_error("-w must be a number from 1 to %d", MAX_WINDOW);
                 return EXIT_USAGE;
             }
-            window = (size_t)v;
+            j.window = (size_t)v;
             break;
         case 's':
             serial = 1;
@@ -274,58 +362,76 @@ int main(int argc, char **argv)
         case 'v':
             log_set_verbose(1);
             break;
-        default:
+        case 'h':
+            usage(stdout);
+            return 0;
+        default:                        /* getopt already printed the problem */
             usage(stderr);
             return EXIT_USAGE;
         }
     }
     if (argc - optind != 2) {
+        log_error("expected INPUT and OUTPUT, got %d file name(s)", argc - optind);
         usage(stderr);
         return EXIT_USAGE;
     }
-    if (threads == 0)
-        threads = default_threads();
-    if (window == 0)
-        window = 2 * (size_t)threads;
+    j.in_path = argv[optind];
+    j.out_path = argv[optind + 1];
+    j.chunk = chunk_kib * 1024;
+    if (j.threads == 0)
+        j.threads = default_threads();
+    if (j.window == 0)
+        j.window = 2 * (size_t)j.threads;
 
-    in = fopen(argv[optind], "rb");
-    if (!in) {
-        log_error("cannot open %s: %s", argv[optind], strerror(errno));
+    /* Checks before anything is created or truncated. */
+    if (stat(j.in_path, &in_st) != 0) {
+        log_error("cannot open %s: %s", j.in_path, strerror(errno));
         return EXIT_IO;
     }
-    out = fopen(argv[optind + 1], "wb");
-    if (!out) {
-        log_error("cannot create %s: %s", argv[optind + 1], strerror(errno));
-        fclose(in);
+    if (S_ISDIR(in_st.st_mode)) {
+        log_error("cannot open %s: it is a directory", j.in_path);
         return EXIT_IO;
     }
+    if (stat(j.out_path, &out_st) == 0 &&
+        out_st.st_dev == in_st.st_dev && out_st.st_ino == in_st.st_ino) {
+        log_error("input and output are the same file (%s)", j.out_path);
+        return EXIT_USAGE;
+    }
+
+    j.in = fopen(j.in_path, "rb");
+    if (!j.in) {
+        log_error("cannot open %s: %s", j.in_path, strerror(errno));
+        return EXIT_IO;
+    }
+    j.out = fopen(j.out_path, "wb");
+    if (!j.out) {
+        log_error("cannot create %s: %s", j.out_path, strerror(errno));
+        fclose(j.in);
+        return EXIT_IO;
+    }
+    /* Only a regular file is removed on failure, never a device like /dev/null. */
+    out_is_regular = fstat(fileno(j.out), &out_st) == 0 && S_ISREG(out_st.st_mode);
 
     t0 = now_sec();
     if (compress && serial)
-        rc = compress_serial(in, out, chunk_kib * 1024, &in_bytes, &out_bytes, &nchunks);
+        rc = compress_serial(&j);
     else if (compress)
-        rc = compress_threaded(in, out, chunk_kib * 1024, threads, window,
-                               &in_bytes, &out_bytes, &nchunks);
+        rc = compress_threaded(&j);
     else
-        rc = do_decompress(in, out, &in_bytes, &out_bytes, &nchunks);
-    fclose(in);
-    if (fclose(out) != 0 && rc == 0)
-        rc = EXIT_IO;
+        rc = do_decompress(&j);
+    fclose(j.in);
+    errno = 0;
+    if (fclose(j.out) != 0 && rc == 0)
+        rc = write_error(&j, errno);
+    elapsed = now_sec() - t0;
 
     if (rc != 0) {
-        if (rc == EXIT_IO)
-            log_error("I/O error");
-        remove(argv[optind + 1]);   /* do not leave a half-written output */
+        if (out_is_regular)
+            remove(j.out_path);         /* do not leave a half-written output */
+        free(j.per_worker);
         return rc;
     }
-
-    log_verbose("%zu bytes -> %zu bytes (ratio %.3f), %zu chunks",
-                in_bytes, out_bytes,
-                in_bytes ? (double)out_bytes / (double)in_bytes : 0.0, nchunks);
-    if (compress && serial)
-        log_verbose("threads=1 (serial baseline) chunk=%zuKiB", chunk_kib);
-    else if (compress)
-        log_verbose("threads=%d chunk=%zuKiB window=%zu", threads, chunk_kib, window);
-    log_verbose("elapsed %.3f s", now_sec() - t0);
+    report(&j, compress, serial, elapsed);
+    free(j.per_worker);
     return 0;
 }

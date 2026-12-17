@@ -164,7 +164,7 @@ All integers are **little-endian, fixed width**.
 
 ```
 File header
-  magic        4 bytes   "PCC1"
+  magic        4 bytes   "PCC2"
 
 Record (repeated once per chunk, in chunk order)
   method       1 byte    0 = RAW (payload is the original bytes)
@@ -172,14 +172,22 @@ Record (repeated once per chunk, in chunk order)
   raw_len      4 bytes   uint32, original chunk length (1 .. chunk_size)
   payload_len  4 bytes   uint32, bytes that follow
   payload      payload_len bytes
+
+End record (exactly once, last thing in the file)
+  method       1 byte    0xFF = END
+  chunk_count  4 bytes   uint32, number of chunk records before it
+  payload_len  4 bytes   uint32, always 8
+  total_bytes  8 bytes   uint64, sum of all raw_len (original file size)
 ```
 
 Rules:
 
-- The compressor writes RAW when RLE would not be smaller. Random data therefore grows by at most 9 bytes per chunk.
-- An empty input produces a file that contains only the magic.
+- The compressor writes RAW when RLE would not be smaller. Random data therefore grows by at most 9 bytes per chunk, plus 21 bytes per file (magic + end record).
+- An empty input produces the magic followed by an end record with `chunk_count = 0`, `total_bytes = 0` (21 bytes).
 - `chunk_size` is not stored, because each record carries its own `raw_len`. This lets the decompressor handle any chunk size.
-- The decompressor rejects: a bad magic, an unknown method, `payload_len` past end of file, RLE with an odd payload length or a zero count, and output longer than `raw_len`.
+- The decompressor rejects: a bad magic, an unknown method, `payload_len` past end of file, RLE with an odd payload length or a zero count, output longer than `raw_len`, a missing end record, an end record whose `chunk_count` or `total_bytes` does not match what was decoded, and any bytes after the end record.
+
+Phase 4 change (format v2, magic `PCC1` -> `PCC2`): the end record was added because a file cut exactly between two records used to decompress "successfully" to a shorter output. Every truncation now exits with code 3.
 
 ### RLE codec (`rle.c`)
 

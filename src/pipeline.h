@@ -12,8 +12,9 @@
 #include <semaphore.h>
 #include <stdio.h>
 
-/* Return codes of pipeline_compress. */
-enum { PIPE_OK = 0, PIPE_ERR_IO = 1, PIPE_ERR_NOMEM = 2, PIPE_ERR_THREAD = 3 };
+/* Return codes of pipeline_compress. READ/WRITE errors also set Pipeline.sys_errno. */
+enum { PIPE_OK = 0, PIPE_ERR_READ = 1, PIPE_ERR_WRITE = 2, PIPE_ERR_NOMEM = 3,
+       PIPE_ERR_THREAD = 4 };
 
 typedef struct Result {
     int            ready;   /* 0/1, guarded by results_mutex */
@@ -44,6 +45,7 @@ typedef struct Pipeline {
     pthread_mutex_t results_mutex;  /* guards results[], error, eof, total_chunks */
     pthread_cond_t  results_cv;     /* signalled when a result is ready or at EOF */
     int            error;           /* first PIPE_ERR_* seen, 0 = none */
+    int            sys_errno;       /* errno that went with the first error */
     int            eof;             /* producer finished: total_chunks is final */
     int            started_workers;
 } Pipeline;

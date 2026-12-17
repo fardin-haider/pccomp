@@ -1,0 +1,5 @@
+# Keep Linux line endings even if the repo is checked out on Windows:
+# a CRLF in a shell script or Makefile breaks it under WSL.
+* text=auto eol=lf
+*.bin binary
+*.pcc binary

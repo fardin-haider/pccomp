@@ -17,12 +17,12 @@ static int failures;
     if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
 } while (0)
 
-/* Phase 1 baseline, in memory: header plus one record per chunk. */
+/* Serial baseline, in memory: header, one record per chunk, end record. */
 static unsigned char *baseline(const unsigned char *src, size_t n, size_t chunk,
                                size_t *out_len)
 {
     size_t nchunks = (n + chunk - 1) / chunk;
-    unsigned char *out = malloc(PCC_MAGIC_LEN + nchunks * PCC_RECORD_HDR + n + 1);
+    unsigned char *out = malloc(PCC_MAGIC_LEN + nchunks * PCC_RECORD_HDR + n + PCC_END_LEN);
     unsigned char *scratch = malloc(RLE_MAX_ENCODED(chunk));
     size_t o = PCC_MAGIC_LEN;
 
@@ -40,6 +40,14 @@ static unsigned char *baseline(const unsigned char *src, size_t n, size_t chunk,
         memcpy(out + o + PCC_RECORD_HDR, payload, plen);
         o += PCC_RECORD_HDR + plen;
     }
+    out[o] = PCC_METHOD_END;
+    for (int b = 0; b < 4; b++) {
+        out[o + 1 + b] = (unsigned char)(nchunks >> (8 * b));
+        out[o + 5 + b] = (unsigned char)(PCC_END_PAYLOAD >> (8 * b));
+    }
+    for (int b = 0; b < 8; b++)
+        out[o + PCC_RECORD_HDR + b] = (unsigned char)((unsigned long long)n >> (8 * b));
+    o += PCC_END_LEN;
     free(scratch);
     *out_len = o;
     return out;
@@ -168,10 +176,10 @@ int main(void)
             setvbuf(of, NULL, _IONBF, 0);
             p.in = in; p.out = of; p.chunk_size = 4096;
             p.nworkers = 4; p.window_size = 8; p.fail_chunk = -1;
-            CHECK(pipeline_compress(&p) == PIPE_ERR_IO);
+            CHECK(pipeline_compress(&p) == PIPE_ERR_WRITE);
             free(p.per_worker);
             fclose(of);
-            printf("  ok  write error (/dev/full)  returns PIPE_ERR_IO, no hang\n");
+            printf("  ok  write error (/dev/full)  returns PIPE_ERR_WRITE, no hang\n");
         }
         fclose(in);
     }
@@ -184,10 +192,10 @@ int main(void)
         if (in) {
             p.in = in; p.out = of; p.chunk_size = 4096;
             p.nworkers = 4; p.window_size = 8; p.fail_chunk = -1;
-            CHECK(pipeline_compress(&p) == PIPE_ERR_IO);
+            CHECK(pipeline_compress(&p) == PIPE_ERR_READ);
             free(p.per_worker);
             fclose(in);
-            printf("  ok  read error (directory)   returns PIPE_ERR_IO, no hang\n");
+            printf("  ok  read error (directory)   returns PIPE_ERR_READ, no hang\n");
         }
         fclose(of);
     }
