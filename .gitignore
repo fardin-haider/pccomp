@@ -1,0 +1,4 @@
+/build/
+/pccomp
+*.o
+*.pcc
