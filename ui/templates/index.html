@@ -3,98 +3,130 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>pccomp · Local compressor</title>
+  <title>pccomp · Pipeline</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
 <body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="pccomp home"><span class="brand-mark">p</span> pccomp</a>
+    <span class="local-badge"><span></span> LOCAL PROCESSING</span>
+  </header>
+
   <main>
-    <header>
-      <p class="eyebrow">LOCAL FILE TOOL</p>
-      <h1>pccomp</h1>
-      <p class="intro">Compress and decompress files on this machine. Files stay local.</p>
-    </header>
+    <section class="workspace" aria-label="Compression workspace">
+      <section class="pipeline-card" aria-labelledby="pipeline-title">
+        <div class="pipeline-heading">
+          <div>
+            <p class="eyebrow">LIVE PIPELINE</p>
+            <h1 id="pipeline-title">Watch your data move.</h1>
+            <p class="subheading">Chunks flow through the buffer, worker lanes, and into ordered output.</p>
+          </div>
+          <span id="pipeline-status" class="run-status">READY</span>
+        </div>
 
-    <section class="card">
-      <h2>Process a file</h2>
-      <form id="process-form">
-        <label>Operation
-          <select name="mode" id="mode">
-            <option value="compress">Compress</option>
-            <option value="decompress">Decompress</option>
-          </select>
-        </label>
-        <label>File
-          <input type="file" name="file" required>
-        </label>
-        <div class="options" id="compression-options">
-          <label>Threads
-            <input type="number" name="threads" min="1" max="64" value="4">
-          </label>
-          <label>Chunk size (KiB)
-            <input type="number" name="chunk_kib" min="4" max="65536" value="64">
-          </label>
-          <label>Window
-            <input type="number" name="window" min="1" max="1024" value="8">
+        <div class="playback" aria-label="Animation playback controls">
+          <div class="playback-buttons">
+            <button type="button" id="play-replay" class="control-button primary" aria-label="Play animation">▶ <span>Play</span></button>
+            <button type="button" id="pause-replay" class="control-button" aria-label="Pause animation">Ⅱ <span>Pause</span></button>
+            <button type="button" id="step-replay" class="control-button" aria-label="Step animation forward">|▶ <span>Step</span></button>
+          </div>
+          <label class="speed-control">SPEED
+            <span><input id="replay-speed" type="range" min="0.25" max="4" step="0.25" value="1">
+            <output id="speed-value">1×</output></span>
           </label>
         </div>
-        <button type="submit" id="process-button">Start processing</button>
-      </form>
-      <p id="process-status" class="status" role="status">Ready</p>
-      <div id="result" class="result" hidden></div>
-    </section>
 
-    <section class="card">
-      <div class="section-heading">
-        <div>
-          <h2>Pipeline view</h2>
-          <p>Events arrive live; adjust replay speed to slow down or speed up the view.</p>
-        </div>
-        <label class="speed-control">Replay speed
-          <span><input id="replay-speed" type="range" min="0.25" max="4" step="0.25" value="1">
-          <output id="speed-value">1×</output></span>
-        </label>
-      </div>
-      <div class="pipeline" aria-live="polite">
-        <div class="stage" id="producer-stage"><strong>Producer</strong><span>waiting</span></div>
-        <div class="flow">→</div>
-        <div class="stage" id="buffer-stage"><strong>Buffer</strong><span id="buffer-count">0 queued</span></div>
-        <div class="flow">→</div>
-        <div class="stage" id="workers-stage"><strong>Workers</strong><span id="worker-count">waiting</span></div>
-        <div class="flow">→</div>
-        <div class="stage" id="writer-stage"><strong>Writer</strong><span>waiting</span></div>
-      </div>
-      <div class="window-meter">
-        <span>Window in flight</span>
-        <progress id="window-progress" value="0" max="8"></progress>
-        <span id="window-count">0 / 8</span>
-      </div>
-      <ol id="event-log" class="event-log" aria-label="Pipeline event replay"></ol>
-    </section>
+        <div class="pipeline-board" aria-live="polite">
+          <section class="station input-station" aria-label="Input chunks">
+            <div class="station-heading"><span class="station-icon">↘</span><strong>Input</strong></div>
+            <div id="input-chunks" class="chunk-track" aria-label="Input lane"></div>
+            <span class="station-note">source file</span>
+          </section>
 
-    <section class="card">
-      <div class="section-heading">
-        <div>
-          <h2>Thread benchmark</h2>
-          <p>Compare the serial baseline with 1, 2, 4 and 8 worker threads.</p>
+          <section class="station buffer-station" id="buffer-stage" aria-label="Bounded buffer">
+            <div class="station-heading"><span class="station-icon">▤</span><strong>Buffer</strong><span id="buffer-count" class="count">0</span></div>
+            <div id="buffer-chunks" class="chunk-track" aria-label="Buffered chunks"></div>
+            <span class="station-note">bounded queue</span>
+          </section>
+
+          <section class="workers-station" id="workers-stage" aria-label="Worker lanes">
+            <div class="station-heading"><span class="station-icon">⚙</span><strong>Workers</strong><span id="worker-count" class="count">0</span></div>
+            <div id="worker-lanes" class="worker-lanes"></div>
+          </section>
+
+          <section class="station results-station" aria-label="Finished results waiting for ordered output">
+            <div class="station-heading"><span class="station-icon">◷</span><strong>Results</strong><span class="station-note-inline">in order</span></div>
+            <div id="results-chunks" class="chunk-track" aria-label="Completed chunks waiting to be written"></div>
+            <span class="station-note">finished · waiting turn</span>
+          </section>
+
+          <section class="station output-station" id="writer-stage" aria-label="Output chunks">
+            <div class="station-heading"><span class="station-icon">↗</span><strong>Output</strong><span id="output-count" class="count">0</span></div>
+            <div id="output-chunks" class="chunk-track" aria-label="Written output chunks"></div>
+            <span class="station-note">ordered file</span>
+          </section>
         </div>
-      </div>
-      <form id="benchmark-form" class="benchmark-form">
-        <label>File
-          <input type="file" name="file" required>
-        </label>
-        <label>Chunk size (KiB)
-          <input type="number" name="chunk_kib" min="4" max="65536" value="64">
-        </label>
-        <label>Window
-          <input type="number" name="window" min="1" max="1024" value="8">
-        </label>
-        <button type="submit" id="benchmark-button">Run benchmark</button>
-      </form>
-      <p id="benchmark-status" class="status" role="status">Choose a file to compare modes.</p>
-      <canvas id="benchmark-chart" width="760" height="300" aria-label="Benchmark elapsed time chart"></canvas>
-      <div id="benchmark-results" class="table-wrap"></div>
+
+        <div class="window-panel">
+          <div class="window-label"><span>WINDOW SLOTS</span><span id="window-count">0 / 8 in flight</span></div>
+          <div id="window-slots" class="window-slots" role="img" aria-label="Window slots in flight"></div>
+        </div>
+
+        <div class="legend"><span><i class="legend-swatch"></i> waiting / unassigned</span><span>Worker colors follow each chunk to output</span></div>
+        <div id="result" class="result" hidden></div>
+        <p id="process-status" class="status" role="status">Choose a file in settings to begin.</p>
+      </section>
+
+      <aside class="sidebar" aria-label="Processing settings">
+        <section class="side-card">
+          <div class="side-heading"><span class="side-icon">⌘</span><div><h2>Settings</h2><p>Choose how to run pccomp.</p></div></div>
+          <form id="process-form">
+            <label>Operation
+              <select name="mode" id="mode">
+                <option value="compress">Compress</option>
+                <option value="decompress">Decompress</option>
+              </select>
+            </label>
+            <label>Input file
+              <input type="file" name="file" required>
+            </label>
+            <div class="options" id="compression-options">
+              <label>Workers
+                <input type="number" name="threads" min="1" max="64" value="4">
+              </label>
+              <label>Chunk size <span class="unit">(KiB)</span>
+                <input type="number" name="chunk_kib" min="4" max="65536" value="64">
+              </label>
+              <label>Window
+                <input type="number" name="window" min="1" max="1024" value="8">
+              </label>
+            </div>
+            <button type="submit" id="process-button" class="start-button">Start pipeline <span>→</span></button>
+          </form>
+          <p class="privacy-note"><span>●</span> Your files stay on this machine.</p>
+        </section>
+
+        <details class="side-card benchmark-card">
+          <summary><span class="side-icon">◒</span><span><strong>Benchmark</strong><small>Compare serial and threaded modes</small></span></summary>
+          <form id="benchmark-form" class="benchmark-form">
+            <label>File
+              <input type="file" name="file" required>
+            </label>
+            <label>Chunk size (KiB)
+              <input type="number" name="chunk_kib" min="4" max="65536" value="64">
+            </label>
+            <label>Window
+              <input type="number" name="window" min="1" max="1024" value="8">
+            </label>
+            <button type="submit" id="benchmark-button" class="control-button">Run benchmark</button>
+          </form>
+          <p id="benchmark-status" class="status" role="status">Choose a file to compare modes.</p>
+          <canvas id="benchmark-chart" width="760" height="300" aria-label="Benchmark elapsed time chart"></canvas>
+          <div id="benchmark-results" class="table-wrap"></div>
+        </details>
+        <footer>Powered by the existing pccomp binary.</footer>
+      </aside>
     </section>
-    <footer>Runs locally at 127.0.0.1. Powered by the existing pccomp binary.</footer>
   </main>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>

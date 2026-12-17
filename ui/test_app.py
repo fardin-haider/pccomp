@@ -20,6 +20,25 @@ class UiAppTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_pipeline_homepage_has_animation_controls_and_stages(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        for element_id in (
+            "play-replay",
+            "pause-replay",
+            "step-replay",
+            "replay-speed",
+            "input-chunks",
+            "buffer-chunks",
+            "worker-lanes",
+            "results-chunks",
+            "output-chunks",
+            "window-slots",
+        ):
+            self.assertIn(f'id="{element_id}"', page)
+        self.assertIn("Watch your data move.", page)
+
     @staticmethod
     def events(response):
         messages = []
