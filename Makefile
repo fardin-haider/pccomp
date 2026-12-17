@@ -6,9 +6,9 @@ CFLAGS  ?= -O2 -g
 LDLIBS  := -pthread
 
 BUILD   := build
-SRC     := src/rle.c src/container.c src/log.c
+SRC     := src/rle.c src/container.c src/log.c src/bounded_buffer.c
 MAIN    := src/main.c
-TESTS   := test_rle
+TESTS   := test_rle test_bounded_buffer
 
 OBJ      := $(SRC:src/%.c=$(BUILD)/%.o)
 TSAN_OBJ := $(SRC:src/%.c=$(BUILD)/tsan/%.o)
