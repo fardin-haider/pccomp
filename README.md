@@ -47,6 +47,7 @@ input --> producer --(bounded buffer)--> N workers --(results table)--> writer -
 | `tests/` | Unit tests and end-to-end tests (`integration.sh`) |
 | `bench/` | Benchmark script, input generator, latest results |
 | `demo/demo.sh` | Guided demo for the video |
+| `ui/` | Optional local Flask web interface |
 
 ## Setup on Windows (WSL)
 
@@ -60,10 +61,10 @@ WSL. It does not run natively on Windows or on macOS.
    Restart if asked, then open **Ubuntu** from the Start menu and create a
    user name and password.
 
-2. **Install the build tools** in the Ubuntu terminal:
+2. **Install the build tools and Python virtual-environment support**:
 
        sudo apt update
-       sudo apt install -y build-essential unzip valgrind
+       sudo apt install -y build-essential unzip valgrind python3 python3-venv
 
 3. **Copy the project into your Linux home folder** and unzip it there. Your
    Windows Downloads folder is visible from Ubuntu under `/mnt/c/Users/<you>/Downloads`:
@@ -94,9 +95,30 @@ More checks, all optional:
     make bench              # benchmark -> bench/results.md (200 MiB, 3 runs per mode)
     make clean              # remove build output
 
+## Local web UI
+
+The optional Flask UI runs the existing `./pccomp` executable and listens only
+on `127.0.0.1`. From the project directory in WSL, install its Python
+dependency in a virtual environment and start the UI:
+
+    python3 -m venv .venv
+    . .venv/bin/activate
+    python -m pip install -r ui/requirements.txt
+    ./ui/run.sh
+
+`ui/run.sh` builds `pccomp` if needed, starts the server, and opens the page in
+the Windows browser when run from WSL. The page supports compression and
+decompression, displays size/ratio/time/peak-memory statistics, and benchmarks
+serial against 1, 2, 4 and 8 worker threads. For compression, the pipeline
+view streams `--events` from pccomp and lets you adjust the replay speed.
+
+Run the Python UI tests after installing Flask with:
+
+    python -m unittest ui.test_app
+
 ## Using pccomp
 
-    ./pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] INPUT OUTPUT
+    ./pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
     ./pccomp decompress [-v] INPUT OUTPUT
     ./pccomp --help | --version
 
@@ -107,6 +129,7 @@ More checks, all optional:
 | `-w` | 2 × threads | Window: max chunks in memory at once (1-1024) |
 | `-s` | off | Single-threaded loop with no pipeline, for comparison |
 | `-v` | off | Print sizes, ratio, chunks per worker, time and peak memory |
+| `--events` | off | Stream threaded pipeline progress events to stderr; cannot be combined with `-s` |
 
 Exit codes: 0 ok, 1 usage error, 2 I/O error, 3 corrupt input, 4 internal error.
 

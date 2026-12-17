@@ -92,6 +92,7 @@ static void emit_event(Pipeline *p, const char *event, long chunk, int worker,
             "\"chunk\":%ld,\"worker\":%d,\"bytes\":%zu,"
             "\"buffer_used\":%zu,\"window_used\":%zu}\n",
             event, elapsed, chunk, worker, bytes, bb_count(&p->bb), window_used);
+    fflush(stderr);
 }
 
 /* ---- producer ---------------------------------------------------------- */
@@ -104,6 +105,7 @@ static void *producer_main(void *arg)
     for (;;) {
         Chunk *c;
         size_t n;
+        long chunk_id;
 
         sem_wait_retry(&p->window);       /* at most W chunks in flight */
         if (has_error(p))                 /* stop reading; writer is draining */
@@ -126,13 +128,14 @@ static void *producer_main(void *arg)
             break;
         }
         c->id = id++;
+        chunk_id = c->id;
         c->len = n;
         p->in_bytes += n;                 /* producer-only until joined */
         pthread_mutex_lock(&p->results_mutex);
         p->window_inflight++;
         pthread_mutex_unlock(&p->results_mutex);
         bb_put(&p->bb, c);
-        emit_event(p, "chunk_read", c->id, -1, n);
+        emit_event(p, "chunk_read", chunk_id, -1, n);
         if (n < p->chunk_size)            /* short read means EOF */
             break;
     }
