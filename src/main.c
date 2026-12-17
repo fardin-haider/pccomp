@@ -1,9 +1,10 @@
-/* pccomp entry point. Phase 1: single-threaded compress/decompress.
- * Phase 3 replaces the compress loop with the threaded pipeline;
- * Phase 4 adds -t, -w, --version and the full verbose stats. */
+/* pccomp entry point. Phase 3: compress runs the threaded pipeline
+ * (src/pipeline.c); -s keeps the Phase 1 single-threaded loop as the
+ * correctness baseline. Phase 4 adds --version and the remaining polish. */
 
 #include "container.h"
 #include "log.h"
+#include "pipeline.h"
 #include "rle.h"
 
 #include <errno.h>
@@ -18,11 +19,13 @@ enum { EXIT_USAGE = 1, EXIT_IO = 2, EXIT_CORRUPT = 3, EXIT_INTERNAL = 4 };
 #define DEFAULT_CHUNK_KIB 64
 #define MIN_CHUNK_KIB     4
 #define MAX_CHUNK_KIB     65536
+#define MAX_THREADS       64
+#define MAX_WINDOW        1024
 
 static void usage(FILE *to)
 {
     fprintf(to,
-        "usage: pccomp compress   [-c CHUNK_KiB] [-v] INPUT OUTPUT\n"
+        "usage: pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] INPUT OUTPUT\n"
         "       pccomp decompress [-v] INPUT OUTPUT\n"
         "       pccomp --help\n");
 }
@@ -47,8 +50,9 @@ static size_t read_full(FILE *f, unsigned char *buf, size_t n)
     return got;
 }
 
-/* Single-threaded compressor: the correctness baseline for later phases. */
-static int do_compress(FILE *in, FILE *out, size_t chunk, size_t *in_bytes,
+/* Single-threaded compressor (Phase 1, selected with -s): the correctness
+ * baseline that the threaded pipeline's output must match byte for byte. */
+static int compress_serial(FILE *in, FILE *out, size_t chunk, size_t *in_bytes,
                        size_t *out_bytes, size_t *nchunks)
 {
     unsigned char *buf = malloc(chunk);
@@ -154,10 +158,68 @@ static int do_decompress(FILE *in, FILE *out, size_t *in_bytes,
     return rc;
 }
 
+/* Parse a decimal option value in lo..hi. Returns -1 when invalid. */
+static long parse_range(const char *s, long lo, long hi)
+{
+    char *end;
+    long v;
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (errno || end == s || *end || v < lo || v > hi)
+        return -1;
+    return v;
+}
+
+static int default_threads(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1)
+        return 1;
+    return n > MAX_THREADS ? MAX_THREADS : (int)n;
+}
+
+/* Run the threaded pipeline and map its result to an exit code. */
+static int compress_threaded(FILE *in, FILE *out, size_t chunk, int threads,
+                             size_t window, size_t *in_bytes, size_t *out_bytes,
+                             size_t *nchunks)
+{
+    Pipeline p = { 0 };
+    int rc;
+
+    p.in = in;
+    p.out = out;
+    p.chunk_size = chunk;
+    p.nworkers = threads;
+    p.window_size = window;
+    p.fail_chunk = -1;
+    rc = pipeline_compress(&p);
+    *in_bytes = p.in_bytes;
+    *out_bytes = p.out_bytes;
+    *nchunks = p.total_chunks;
+
+    if (rc == PIPE_OK && p.per_worker) {
+        char line[MAX_THREADS * 24] = "";
+        size_t len = 0;
+        for (int i = 0; i < threads && len < sizeof line; i++)
+            len += (size_t)snprintf(line + len, sizeof line - len,
+                                    "%sworker %d: %zu chunks",
+                                    i ? "   " : "", i, p.per_worker[i]);
+        log_verbose("%s", line);
+    }
+    free(p.per_worker);
+
+    switch (rc) {
+    case PIPE_OK:        return 0;
+    case PIPE_ERR_IO:    return EXIT_IO;     /* main prints "I/O error" */
+    case PIPE_ERR_NOMEM: log_error("out of memory"); return EXIT_INTERNAL;
+    default:             log_error("could not start threads"); return EXIT_INTERNAL;
+    }
+}
+
 int main(int argc, char **argv)
 {
-    size_t chunk_kib = DEFAULT_CHUNK_KIB;
-    int compress, opt, rc;
+    size_t chunk_kib = DEFAULT_CHUNK_KIB, window = 0;
+    int compress, opt, rc, threads = 0, serial = 0;
     size_t in_bytes = 0, out_bytes = 0, nchunks = 0;
     FILE *in, *out;
     double t0;
@@ -182,20 +244,33 @@ int main(int argc, char **argv)
     /* Parse options after the subcommand. */
     argc--;
     argv++;
-    while ((opt = getopt(argc, argv, compress ? "c:v" : "v")) != -1) {
+    while ((opt = getopt(argc, argv, compress ? "t:c:w:sv" : "v")) != -1) {
+        long v;
         switch (opt) {
-        case 'c': {
-            char *end;
-            long v;
-            errno = 0;
-            v = strtol(optarg, &end, 10);
-            if (errno || *end || v < MIN_CHUNK_KIB || v > MAX_CHUNK_KIB) {
+        case 'c':
+            if ((v = parse_range(optarg, MIN_CHUNK_KIB, MAX_CHUNK_KIB)) < 0) {
                 log_error("-c must be %d..%d KiB", MIN_CHUNK_KIB, MAX_CHUNK_KIB);
                 return EXIT_USAGE;
             }
             chunk_kib = (size_t)v;
             break;
-        }
+        case 't':
+            if ((v = parse_range(optarg, 1, MAX_THREADS)) < 0) {
+                log_error("-t must be 1..%d", MAX_THREADS);
+                return EXIT_USAGE;
+            }
+            threads = (int)v;
+            break;
+        case 'w':
+            if ((v = parse_range(optarg, 1, MAX_WINDOW)) < 0) {
+                log_error("-w must be 1..%d", MAX_WINDOW);
+                return EXIT_USAGE;
+            }
+            window = (size_t)v;
+            break;
+        case 's':
+            serial = 1;
+            break;
         case 'v':
             log_set_verbose(1);
             break;
@@ -208,6 +283,10 @@ int main(int argc, char **argv)
         usage(stderr);
         return EXIT_USAGE;
     }
+    if (threads == 0)
+        threads = default_threads();
+    if (window == 0)
+        window = 2 * (size_t)threads;
 
     in = fopen(argv[optind], "rb");
     if (!in) {
@@ -222,8 +301,11 @@ int main(int argc, char **argv)
     }
 
     t0 = now_sec();
-    if (compress)
-        rc = do_compress(in, out, chunk_kib * 1024, &in_bytes, &out_bytes, &nchunks);
+    if (compress && serial)
+        rc = compress_serial(in, out, chunk_kib * 1024, &in_bytes, &out_bytes, &nchunks);
+    else if (compress)
+        rc = compress_threaded(in, out, chunk_kib * 1024, threads, window,
+                               &in_bytes, &out_bytes, &nchunks);
     else
         rc = do_decompress(in, out, &in_bytes, &out_bytes, &nchunks);
     fclose(in);
@@ -240,8 +322,10 @@ int main(int argc, char **argv)
     log_verbose("%zu bytes -> %zu bytes (ratio %.3f), %zu chunks",
                 in_bytes, out_bytes,
                 in_bytes ? (double)out_bytes / (double)in_bytes : 0.0, nchunks);
-    if (compress)
-        log_verbose("threads=1 chunk=%zuKiB", chunk_kib);
+    if (compress && serial)
+        log_verbose("threads=1 (serial baseline) chunk=%zuKiB", chunk_kib);
+    else if (compress)
+        log_verbose("threads=%d chunk=%zuKiB window=%zu", threads, chunk_kib, window);
     log_verbose("elapsed %.3f s", now_sec() - t0);
     return 0;
 }

@@ -135,17 +135,26 @@ typedef struct Pipeline {
     const char    *in_path;
     FILE          *out;
     size_t         chunk_size;
-    size_t         total_chunks;    /* ceil(file_size / chunk_size) */
+    size_t         total_chunks;    /* set by the producer at EOF */
     int            nworkers;
     BoundedBuffer  bb;
     sem_t          window;
-    Result        *results;         /* size = total_chunks */
+    Result        *results;         /* ring of W slots, chunk id -> id % W */
     pthread_mutex_t results_mutex;
     pthread_cond_t  results_cv;
     size_t        *per_worker;      /* chunks handled per worker */
     int            error;           /* first error, guarded by results_mutex */
+    int            eof;             /* producer done, total_chunks final */
 } Pipeline;
 ```
+
+Phase 3 change: `results` is a ring of `W` slots instead of one slot per chunk.
+The window semaphore keeps at most `W` consecutive chunk ids in flight, so
+`id % W` never collides, memory stays bounded for any file size, and the
+file size does not have to be known up front (pipes work too). The producer
+publishes `total_chunks` and `eof` under `results_mutex` when it stops, and
+the writer finishes when `next == total_chunks`. The real definitions are in
+`src/pipeline.h`.
 
 ---
 
