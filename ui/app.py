@@ -91,8 +91,10 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
             threads = _integer(request.form, "threads", 4, 1, 64)
             chunk_kib = _integer(request.form, "chunk_kib", 64, 4, 65536)
             window = _integer(request.form, "window", threads * 2, 1, 1024)
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+        except ValueError:
+            return jsonify(
+                error="Invalid options. Use 1-64 threads, 4-65536 KiB chunks, and a 1-1024 window."
+            ), 400
 
         input_name = secure_filename(uploaded.filename) or "upload.bin"
         suffix = ".pcc" if mode == "compress" else ".out"
@@ -181,9 +183,14 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                         "metrics": metrics,
                     }
                 yield "data: " + json.dumps(payload) + "\n\n"
-            except OSError as exc:
+            except OSError:
+                app.logger.exception("pccomp processing failed")
                 yield "data: " + json.dumps(
-                    {"type": "complete", "ok": False, "error": str(exc)}
+                    {
+                        "type": "complete",
+                        "ok": False,
+                        "error": "Could not complete processing due to a local I/O error.",
+                    }
                 ) + "\n\n"
             finally:
                 if proc is not None:
@@ -217,8 +224,10 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
         try:
             chunk_kib = _integer(request.form, "chunk_kib", 64, 4, 65536)
             window = _integer(request.form, "window", 8, 1, 1024)
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+        except ValueError:
+            return jsonify(
+                error="Chunk size must be 4-65536 KiB and window must be 1-1024."
+            ), 400
         job_dir = Path(tempfile.mkdtemp(prefix="bench-", dir=app.config["OUTPUT_DIR"]))
         input_path = job_dir / "input"
         uploaded.save(input_path)
@@ -256,8 +265,9 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                     ), 500
                 results.append({"label": label, "threads": threads, **metrics})
             return jsonify(results=results)
-        except OSError as exc:
-            return jsonify(error=str(exc)), 500
+        except OSError:
+            app.logger.exception("pccomp benchmark failed")
+            return jsonify(error="Could not complete the benchmark due to a local I/O error."), 500
         finally:
             for path in job_dir.iterdir():
                 path.unlink(missing_ok=True)
