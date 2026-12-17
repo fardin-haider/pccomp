@@ -8,6 +8,7 @@
 #include "rle.h"
 
 #include <errno.h>
+#include <getopt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ typedef struct Job {
     size_t      chunk;                  /* bytes */
     int         threads;
     size_t      window;
+    int         events;
     size_t      in_bytes, out_bytes, nchunks;
     size_t     *per_worker;             /* threaded compress only */
 } Job;
@@ -40,7 +42,7 @@ typedef struct Job {
 static void usage(FILE *to)
 {
     fprintf(to,
-        "usage: pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] INPUT OUTPUT\n"
+        "usage: pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT\n"
         "       pccomp decompress [-v] INPUT OUTPUT\n"
         "       pccomp --help | --version\n"
         "\n"
@@ -50,6 +52,7 @@ static void usage(FILE *to)
         "  -w WINDOW     max chunks in flight, 1-%d (default: 2 x threads)\n"
         "  -s            single-threaded baseline, no pipeline (for comparison)\n"
         "  -v            print sizes, ratio, per-worker chunk counts and time to stderr\n"
+        "  --events      report threaded pipeline progress events to stderr\n"
         "\n"
         "exit codes: 0 ok, 1 usage error, 2 I/O error, 3 corrupt input, 4 internal error\n",
         MAX_THREADS, MIN_CHUNK_KIB, MAX_CHUNK_KIB, DEFAULT_CHUNK_KIB, MAX_WINDOW);
@@ -156,6 +159,7 @@ static int compress_threaded(Job *j)
     p.nworkers = j->threads;
     p.window_size = j->window;
     p.fail_chunk = -1;                  /* test hook off */
+    p.events = j->events;
     rc = pipeline_compress(&p);
     j->in_bytes = p.in_bytes;
     j->out_bytes = p.out_bytes;
@@ -304,9 +308,13 @@ int main(int argc, char **argv)
 {
     Job j = { 0 };
     size_t chunk_kib = DEFAULT_CHUNK_KIB;
-    int compress, opt, rc, serial = 0, out_is_regular = 0;
+    int compress, opt, rc, serial = 0, events = 0, out_is_regular = 0;
     struct stat in_st, out_st;
     double t0, elapsed;
+    static const struct option compress_options[] = {
+        { "events", no_argument, NULL, 1000 },
+        { NULL, 0, NULL, 0 }
+    };
 
     if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
         usage(stdout);
@@ -332,7 +340,8 @@ int main(int argc, char **argv)
     /* Parse options after the subcommand. */
     argc--;
     argv++;
-    while ((opt = getopt(argc, argv, compress ? "t:c:w:svh" : "vh")) != -1) {
+    while ((opt = getopt_long(argc, argv, compress ? "t:c:w:svh" : "vh",
+                              compress ? compress_options : NULL, NULL)) != -1) {
         long v;
         switch (opt) {
         case 'c':
@@ -362,6 +371,9 @@ int main(int argc, char **argv)
         case 'v':
             log_set_verbose(1);
             break;
+        case 1000:
+            events = 1;
+            break;
         case 'h':
             usage(stdout);
             return 0;
@@ -375,8 +387,13 @@ int main(int argc, char **argv)
         usage(stderr);
         return EXIT_USAGE;
     }
+    if (events && serial) {
+        log_error("--events requires the threaded pipeline (do not use with -s)");
+        return EXIT_USAGE;
+    }
     j.in_path = argv[optind];
     j.out_path = argv[optind + 1];
+    j.events = events;
     j.chunk = chunk_kib * 1024;
     if (j.threads == 0)
         j.threads = default_threads();
