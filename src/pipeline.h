@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdio.h>
+#include <time.h>
 
 /* Return codes of pipeline_compress. READ/WRITE errors also set Pipeline.sys_errno. */
 enum { PIPE_OK = 0, PIPE_ERR_READ = 1, PIPE_ERR_WRITE = 2, PIPE_ERR_NOMEM = 3,
@@ -33,6 +34,7 @@ typedef struct Pipeline {
     int            nworkers;        /* 1..64 */
     size_t         window_size;     /* W >= 1: max chunks read but not yet written */
     long           fail_chunk;      /* tests only: this chunk id fails; -1 = never */
+    int            events;          /* emit pipeline events to stderr */
 
     /* Filled in by pipeline_compress (valid after it returns). */
     size_t         in_bytes, out_bytes, total_chunks;
@@ -48,6 +50,8 @@ typedef struct Pipeline {
     int            sys_errno;       /* errno that went with the first error */
     int            eof;             /* producer finished: total_chunks is final */
     int            started_workers;
+    size_t         window_inflight; /* guarded by results_mutex */
+    struct timespec events_start;
 } Pipeline;
 
 /* Run the whole compression: write the header and one record per chunk of

@@ -19,7 +19,7 @@ typedef struct Chunk {
 
 typedef struct BoundedBuffer {
     Chunk         **slots;
-    size_t          capacity, in, out;
+    size_t          capacity, in, out, count;
     sem_t           empty, full;
     pthread_mutex_t mutex;
 } BoundedBuffer;
@@ -38,6 +38,9 @@ void bb_put(BoundedBuffer *bb, Chunk *c);
  * then takes `mutex`, then posts `empty`.
  * Locking: safe from any number of consumer threads. */
 Chunk *bb_get(BoundedBuffer *bb);
+
+/* Return the current number of queued chunks. */
+size_t bb_count(BoundedBuffer *bb);
 
 /* Free the slot array and destroy the semaphores and mutex. Chunks still in
  * the buffer are not freed.

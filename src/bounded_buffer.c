@@ -19,6 +19,7 @@ int bb_init(BoundedBuffer *bb, size_t capacity)
         return -1;
     bb->capacity = capacity;
     bb->in = bb->out = 0;
+    bb->count = 0;
     if (sem_init(&bb->empty, 0, (unsigned)capacity) != 0)
         goto fail_slots;
     if (sem_init(&bb->full, 0, 0) != 0)
@@ -43,6 +44,7 @@ void bb_put(BoundedBuffer *bb, Chunk *c)
     pthread_mutex_lock(&bb->mutex);        /* enter critical section */
     bb->slots[bb->in] = c;
     bb->in = (bb->in + 1) % bb->capacity;
+    bb->count++;
     pthread_mutex_unlock(&bb->mutex);
     sem_post(&bb->full);                   /* one more filled slot */
 }
@@ -55,9 +57,19 @@ Chunk *bb_get(BoundedBuffer *bb)
     c = bb->slots[bb->out];
     bb->slots[bb->out] = NULL;
     bb->out = (bb->out + 1) % bb->capacity;
+    bb->count--;
     pthread_mutex_unlock(&bb->mutex);
     sem_post(&bb->empty);                  /* one more free slot */
     return c;
+}
+
+size_t bb_count(BoundedBuffer *bb)
+{
+    size_t count;
+    pthread_mutex_lock(&bb->mutex);
+    count = bb->count;
+    pthread_mutex_unlock(&bb->mutex);
+    return count;
 }
 
 void bb_destroy(BoundedBuffer *bb)

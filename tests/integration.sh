@@ -144,6 +144,21 @@ expect_exit 1 "-t not a number" "$BIN" compress -t four "$TMP/one" "$TMP/x"
 expect_exit 1 "-c out of range" "$BIN" compress -c 2 "$TMP/one" "$TMP/x"
 expect_exit 1 "-w out of range" "$BIN" compress -w 2000 "$TMP/one" "$TMP/x"
 expect_exit 1 "-t on decompress" "$BIN" decompress -t 2 "$TMP/one.pcc" "$TMP/x"
+expect_exit 1 "--events with serial mode" "$BIN" compress -s --events "$TMP/one" "$TMP/x"
+"$BIN" compress -t 2 -c 4 -w 2 --events "$TMP/one" "$TMP/events.pcc" 2>"$TMP/events.log"
+cmp -s "$TMP/one.pcc" "$TMP/events.pcc" &&
+    grep -q 'PCCOMP_EVENT .*"event":"chunk_read".*"buffer_used".*"window_used"' "$TMP/events.log" &&
+    grep -q 'PCCOMP_EVENT .*"event":"worker_started"' "$TMP/events.log" &&
+    grep -q 'PCCOMP_EVENT .*"event":"worker_finished"' "$TMP/events.log" &&
+    grep -q 'PCCOMP_EVENT .*"event":"chunk_written"' "$TMP/events.log" &&
+    echo "  ok  --events reports pipeline activity without changing output" ||
+    { echo "  FAIL --events output or compressed bytes"; fail=1; }
+"$BIN" compress "$TMP/one" "$TMP/noevents.pcc" 2>"$TMP/noevents.log"
+if grep -q 'PCCOMP_EVENT' "$TMP/noevents.log"; then
+    echo "  FAIL events printed without --events"; fail=1
+else
+    echo "  ok  pipeline events are silent by default"
+fi
 cp "$TMP/one" "$TMP/same"
 expect_exit 1 "input == output" "$BIN" compress "$TMP/same" "$TMP/same"
 cmp -s "$TMP/one" "$TMP/same" && echo "  ok  input left intact when input == output" \

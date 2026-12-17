@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The pill is never written to, so all workers can share one read-only copy. */
 static Chunk poison_pill = { CHUNK_POISON, 0, NULL };
@@ -71,6 +72,28 @@ static size_t read_full(FILE *f, unsigned char *buf, size_t n)
     return got;
 }
 
+static void emit_event(Pipeline *p, const char *event, long chunk, int worker,
+                       size_t bytes)
+{
+    struct timespec now;
+    size_t window_used;
+    double elapsed;
+
+    if (!p->events)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    elapsed = (double)(now.tv_sec - p->events_start.tv_sec) * 1000.0 +
+              (double)(now.tv_nsec - p->events_start.tv_nsec) / 1e6;
+    pthread_mutex_lock(&p->results_mutex);
+    window_used = p->window_inflight;
+    pthread_mutex_unlock(&p->results_mutex);
+    fprintf(stderr,
+            "PCCOMP_EVENT {\"event\":\"%s\",\"time_ms\":%.3f,"
+            "\"chunk\":%ld,\"worker\":%d,\"bytes\":%zu,"
+            "\"buffer_used\":%zu,\"window_used\":%zu}\n",
+            event, elapsed, chunk, worker, bytes, bb_count(&p->bb), window_used);
+}
+
 /* ---- producer ---------------------------------------------------------- */
 
 static void *producer_main(void *arg)
@@ -105,7 +128,11 @@ static void *producer_main(void *arg)
         c->id = id++;
         c->len = n;
         p->in_bytes += n;                 /* producer-only until joined */
+        pthread_mutex_lock(&p->results_mutex);
+        p->window_inflight++;
+        pthread_mutex_unlock(&p->results_mutex);
         bb_put(&p->bb, c);
+        emit_event(p, "chunk_read", c->id, -1, n);
         if (n < p->chunk_size)            /* short read means EOF */
             break;
     }
@@ -141,6 +168,7 @@ static void *worker_main(void *arg)
     WorkerArg *wa = arg;
     Pipeline *p = wa->p;
 
+    emit_event(p, "worker_started", -1, wa->index, 0);
     for (;;) {
         Chunk *c = bb_get(&p->bb);
         Result r = { 0 };
@@ -167,6 +195,7 @@ static void *worker_main(void *arg)
             }
         }
         p->per_worker[wa->index]++;       /* only this worker writes its slot */
+        emit_event(p, "worker_finished", c->id, wa->index, c->len);
         store_result(p, c->id, &r);
         free(c);
     }
@@ -182,7 +211,7 @@ static void run_writer(Pipeline *p)
     for (;;) {
         Result *slot = &p->results[next % p->window_size];
         Result r;
-        int draining;
+        int draining, written = 0;
 
         pthread_mutex_lock(&p->results_mutex);
         while (!slot->ready && !(p->eof && next == p->total_chunks))
@@ -205,12 +234,19 @@ static void run_writer(Pipeline *p)
             if (pcc_write_record(p->out, r.method, (uint32_t)r.raw_len,
                                  r.payload, (uint32_t)r.out_len) != 0)
                 set_error(p, PIPE_ERR_WRITE, errno);
-            else
+            else {
                 p->out_bytes += PCC_RECORD_HDR + r.out_len;
+                written = 1;
+            }
         }
         free(r.payload);
         next++;
+        pthread_mutex_lock(&p->results_mutex);
+        p->window_inflight--;
+        pthread_mutex_unlock(&p->results_mutex);
         sem_post(&p->window);             /* let the producer read one more */
+        if (written)
+            emit_event(p, "chunk_written", (long)(next - 1), -1, r.raw_len);
     }
 }
 
@@ -226,6 +262,9 @@ int pipeline_compress(Pipeline *p)
     p->error = p->eof = p->started_workers = p->sys_errno = 0;
     p->results = NULL;
     p->per_worker = NULL;
+    p->window_inflight = 0;
+    if (p->events)
+        clock_gettime(CLOCK_MONOTONIC, &p->events_start);
 
     errno = 0;
     if (pcc_write_header(p->out) != 0) {
