@@ -4,11 +4,15 @@ const compressionOptions = document.querySelector("#compression-options");
 const processStatus = document.querySelector("#process-status");
 const processButton = document.querySelector("#process-button");
 const resultBox = document.querySelector("#result");
-const eventLog = document.querySelector("#event-log");
 const replaySpeed = document.querySelector("#replay-speed");
 const speedValue = document.querySelector("#speed-value");
+const pipelineStatus = document.querySelector("#pipeline-status");
 const pendingEvents = [];
+const chunkNodes = new Map();
 let replaying = false;
+let replayPaused = false;
+let stepBudget = 0;
+let playbackWaiters = [];
 let previousEventTime = 0;
 let lastBenchmarkResults = null;
 
@@ -29,74 +33,216 @@ const fmtBytes = (value) => {
   return `${amount.toFixed(unit ? 2 : 0)} ${units[unit]}`;
 };
 
+const workerColor = (worker) => `hsl(${(worker * 67 + 150) % 360} 68% 58%)`;
+
+function updatePlaybackStatus() {
+  pipelineStatus.textContent = replayPaused ? "PAUSED" : (replaying || pendingEvents.length ? "RUNNING" : "READY");
+  pipelineStatus.classList.toggle("running", !replayPaused && (replaying || pendingEvents.length > 0));
+  pipelineStatus.classList.toggle("paused", replayPaused);
+}
+
+function notifyPlaybackWaiters() {
+  playbackWaiters.forEach((resolve) => resolve());
+  playbackWaiters = [];
+}
+
+function createWorkerLanes() {
+  const laneRoot = document.querySelector("#worker-lanes");
+  laneRoot.replaceChildren();
+  const count = modeInput.value === "compress"
+    ? Math.max(1, Math.min(64, Number(processForm.elements.namedItem("threads").value) || 4))
+    : 0;
+  document.querySelector("#worker-count").textContent = count;
+  for (let worker = 0; worker < count; worker += 1) {
+    const lane = document.createElement("div");
+    lane.className = "worker-lane";
+    lane.dataset.worker = worker;
+    lane.style.setProperty("--worker-color", workerColor(worker));
+    const label = document.createElement("span");
+    label.className = "worker-label";
+    label.textContent = `W${worker}`;
+    const track = document.createElement("div");
+    track.className = "chunk-track";
+    track.setAttribute("aria-label", `Worker ${worker} chunks`);
+    lane.append(label, track);
+    laneRoot.append(lane);
+  }
+}
+
 function resetPipeline() {
-  document.querySelectorAll(".stage").forEach((stage) => stage.classList.remove("active"));
-  document.querySelector("#producer-stage span").textContent = "waiting";
-  document.querySelector("#worker-count").textContent = "waiting";
-  document.querySelector("#writer-stage span").textContent = "waiting";
-  document.querySelector("#buffer-count").textContent = "0 queued";
-  document.querySelector("#window-progress").value = 0;
-  document.querySelector("#window-count").textContent = "0 / 0";
-  document.querySelector("#window-progress").max =
-    modeInput.value === "compress"
-      ? Number(processForm.elements.namedItem("window").value) : 1;
-  eventLog.replaceChildren();
+  chunkNodes.clear();
+  document.querySelector("#input-chunks").replaceChildren();
+  document.querySelector("#buffer-chunks").replaceChildren();
+  document.querySelector("#results-chunks").replaceChildren();
+  document.querySelector("#output-chunks").replaceChildren();
+  document.querySelector("#buffer-count").textContent = "0";
+  document.querySelector("#output-count").textContent = "0";
+  const windowSize = modeInput.value === "compress"
+    ? Math.max(1, Number(processForm.elements.namedItem("window").value) || 1) : 1;
+  document.querySelector("#window-count").textContent = `0 / ${windowSize} in flight`;
+  document.querySelector("#window-slots").replaceChildren(
+    ...Array.from({ length: 12 }, () => {
+      const slot = document.createElement("span");
+      slot.className = "window-slot";
+      return slot;
+    }),
+  );
+  createWorkerLanes();
   pendingEvents.length = 0;
   previousEventTime = 0;
+  stepBudget = 0;
+  replayPaused = false;
+  updatePlaybackStatus();
+}
+
+function moveChunk(node, target, worker) {
+  if (!node || !target) return;
+  const before = node.getBoundingClientRect();
+  if (worker !== undefined && worker >= 0) {
+    node.classList.add("known-worker");
+    node.style.setProperty("--worker-color", workerColor(worker));
+  }
+  target.append(node);
+  const after = node.getBoundingClientRect();
+  if (typeof node.animate === "function" && before.width && after.width) {
+    node.animate(
+      [
+        { transform: `translate(${before.left - after.left}px, ${before.top - after.top}px)` },
+        { transform: "translate(0, 0)" },
+      ],
+      { duration: 360, easing: "cubic-bezier(.2,.8,.2,1)" },
+    );
+  }
+}
+
+function updateWindow(event) {
+  const windowSize = Math.max(1, Number(processForm.elements.namedItem("window").value) || 1);
+  const used = Math.max(0, Number(event.window_used) || 0);
+  const slots = document.querySelectorAll(".window-slot");
+  const visibleFilled = used === 0 ? 0 : Math.max(1, Math.round(used / windowSize * slots.length));
+  slots.forEach((slot, index) => slot.classList.toggle("filled", index < visibleFilled));
+  document.querySelector("#window-count").textContent = `${used} / ${windowSize} in flight`;
+}
+
+function showEvent(event) {
+  const chunkId = String(event.chunk);
+  const input = document.querySelector("#input-chunks");
+  const buffer = document.querySelector("#buffer-chunks");
+  const results = document.querySelector("#results-chunks");
+  const output = document.querySelector("#output-chunks");
+  const bufferCount = document.querySelector("#buffer-count");
+  updateWindow(event);
+  bufferCount.textContent = event.buffer_used;
+
+  if (event.event === "chunk_read") {
+    const chunk = document.createElement("span");
+    chunk.className = "chunk";
+    chunk.textContent = `#${event.chunk}`;
+    chunk.setAttribute("aria-label", `Chunk ${event.chunk}`);
+    chunkNodes.set(chunkId, chunk);
+    input.append(chunk);
+    moveChunk(chunk, buffer);
+  } else if (event.event === "worker_started") {
+    const lane = document.querySelector(`.worker-lane[data-worker="${event.worker}"]`);
+    if (lane) lane.classList.add("active");
+  } else if (event.event === "worker_finished") {
+    const lane = document.querySelector(`.worker-lane[data-worker="${event.worker}"]`);
+    const chunk = chunkNodes.get(chunkId);
+    if (lane) {
+      lane.classList.add("active");
+      if (chunk) moveChunk(chunk, lane.querySelector(".chunk-track"), event.worker);
+      if (chunk) window.setTimeout(() => {
+        if (chunkNodes.get(chunkId) === chunk) moveChunk(chunk, results, event.worker);
+      }, 280);
+    } else if (chunk) {
+      moveChunk(chunk, results, event.worker);
+    }
+  } else if (event.event === "chunk_written") {
+    const chunk = chunkNodes.get(chunkId);
+    if (chunk) {
+      moveChunk(chunk, output);
+      chunkNodes.delete(chunkId);
+      while (output.children.length > 30) output.firstElementChild.remove();
+      output.scrollTop = output.scrollHeight;
+    }
+    document.querySelector("#output-count").textContent =
+      Number(document.querySelector("#output-count").textContent) + 1;
+  }
+
+  document.querySelectorAll(".worker-lane").forEach((lane) => lane.classList.remove("active"));
+  if (event.event.startsWith("worker")) {
+    const lane = document.querySelector(`.worker-lane[data-worker="${event.worker}"]`);
+    if (lane) lane.classList.add("active");
+  }
+}
+
+async function replayEvents() {
+  if (replaying) return;
+  replaying = true;
+  updatePlaybackStatus();
+  while (pendingEvents.length) {
+    let stepped = false;
+    if (replayPaused) {
+      while (replayPaused && stepBudget === 0) {
+        await new Promise((resolve) => playbackWaiters.push(resolve));
+      }
+      if (stepBudget > 0) {
+        stepBudget -= 1;
+        stepped = true;
+      }
+    }
+    const event = pendingEvents[0];
+    if (!stepped && previousEventTime && event.time_ms >= previousEventTime) {
+      let remaining = Math.min(1200, Math.max(30, (event.time_ms - previousEventTime) / Number(replaySpeed.value)));
+      await new Promise((resolve) => {
+        let lastTick = Date.now();
+        const timer = window.setInterval(() => {
+          const now = Date.now();
+          if (!replayPaused) remaining -= now - lastTick;
+          lastTick = now;
+          if (replayPaused && stepBudget > 0) remaining = 0;
+          if (remaining <= 0) {
+            window.clearInterval(timer);
+            resolve();
+          }
+        }, 20);
+      });
+      if (replayPaused) continue;
+    }
+    pendingEvents.shift();
+    previousEventTime = event.time_ms;
+    showEvent(event);
+  }
+  replaying = false;
+  updatePlaybackStatus();
 }
 
 function enqueueEvent(event) {
   pendingEvents.push(event);
   if (!replaying) replayEvents();
+  updatePlaybackStatus();
 }
 
-async function replayEvents() {
-  replaying = true;
-  while (pendingEvents.length) {
-    const event = pendingEvents.shift();
-    const speed = Number(replaySpeed.value);
-    if (previousEventTime && event.time_ms >= previousEventTime) {
-      await new Promise((resolve) => setTimeout(
-        resolve, Math.min(1200, Math.max(30, (event.time_ms - previousEventTime) / speed)),
-      ));
-    }
-    previousEventTime = event.time_ms;
-    showEvent(event);
-  }
-  replaying = false;
-}
+document.querySelector("#play-replay").addEventListener("click", () => {
+  replayPaused = false;
+  stepBudget = 0;
+  notifyPlaybackWaiters();
+  updatePlaybackStatus();
+  if (!replaying) replayEvents();
+});
 
-function showEvent(event) {
-  const buffer = document.querySelector("#buffer-stage");
-  const windowBar = document.querySelector("#window-progress");
-  const windowCount = document.querySelector("#window-count");
-  const windowSize = Math.max(1, Number(windowBar.max));
-  document.querySelector("#buffer-count").textContent = `${event.buffer_used} queued`;
-  windowBar.value = Math.min(event.window_used, windowSize);
-  windowCount.textContent = `${event.window_used} / ${windowSize}`;
-  document.querySelectorAll(".stage").forEach((stage) => stage.classList.remove("active"));
-  const labels = {
-    chunk_read: `read chunk ${event.chunk}`,
-    worker_started: `worker ${event.worker} started`,
-    worker_finished: `worker ${event.worker} finished chunk ${event.chunk}`,
-    chunk_written: `wrote chunk ${event.chunk}`,
-  };
-  if (event.event === "chunk_read") {
-    document.querySelector("#producer-stage").classList.add("active");
-    buffer.classList.add("active");
-    document.querySelector("#producer-stage span").textContent = `chunk ${event.chunk}`;
-  } else if (event.event.startsWith("worker")) {
-    document.querySelector("#workers-stage").classList.add("active");
-    document.querySelector("#worker-count").textContent = `worker ${event.worker}`;
-  } else if (event.event === "chunk_written") {
-    document.querySelector("#writer-stage").classList.add("active");
-    document.querySelector("#writer-stage span").textContent = `chunk ${event.chunk}`;
-  }
-  const item = document.createElement("li");
-  item.textContent = `${event.time_ms.toFixed(1)} ms · ${labels[event.event] || event.event} · buffer ${event.buffer_used} · window ${event.window_used}`;
-  eventLog.prepend(item);
-  while (eventLog.children.length > 100) eventLog.lastElementChild.remove();
-}
+document.querySelector("#pause-replay").addEventListener("click", () => {
+  replayPaused = true;
+  updatePlaybackStatus();
+});
+
+document.querySelector("#step-replay").addEventListener("click", () => {
+  replayPaused = true;
+  stepBudget += 1;
+  notifyPlaybackWaiters();
+  updatePlaybackStatus();
+  if (!replaying) replayEvents();
+});
 
 function showMetrics(metrics, downloadUrl, downloadName) {
   resultBox.replaceChildren();
@@ -161,6 +307,7 @@ async function readEventStream(response) {
 
 modeInput.addEventListener("change", () => {
   compressionOptions.hidden = modeInput.value !== "compress";
+  createWorkerLanes();
 });
 
 replaySpeed.addEventListener("input", () => {
@@ -173,14 +320,20 @@ processForm.addEventListener("submit", async (event) => {
   resultBox.hidden = true;
   resetPipeline();
   setStatus(processStatus, "Processing…");
+  pipelineStatus.textContent = "RUNNING";
+  pipelineStatus.classList.add("running");
   try {
     const response = await fetch("/api/process", { method: "POST", body: new FormData(processForm) });
     const result = await readEventStream(response);
     if (!result.ok) throw new Error(result.error || `pccomp exited with code ${result.exit_code}`);
     showMetrics(result.metrics, result.download_url, result.download_name);
     setStatus(processStatus, "Finished successfully.");
+    pipelineStatus.textContent = "COMPLETE";
+    pipelineStatus.classList.remove("running", "paused");
   } catch (error) {
     setStatus(processStatus, error.message, true);
+    pipelineStatus.textContent = "ERROR";
+    pipelineStatus.classList.remove("running", "paused");
   } finally {
     processButton.disabled = false;
   }
@@ -191,19 +344,19 @@ function drawChart(results) {
   const ctx = canvas.getContext("2d");
   const width = canvas.clientWidth || 760;
   lastBenchmarkResults = results;
-  const height = 300;
+  const height = 220;
   const scale = window.devicePixelRatio || 1;
   canvas.width = width * scale;
   canvas.height = height * scale;
   ctx.scale(scale, scale);
   ctx.clearRect(0, 0, width, height);
-  const margin = { left: 58, right: 16, top: 20, bottom: 46 };
+  const margin = { left: 58, right: 12, top: 20, bottom: 42 };
   const chartWidth = width - margin.left - margin.right;
   const chartHeight = height - margin.top - margin.bottom;
   const max = Math.max(...results.map((result) => result.elapsed_seconds), 0.001);
-  ctx.font = "12px system-ui, sans-serif";
-  ctx.fillStyle = "#65728a";
-  ctx.strokeStyle = "#dfe5ef";
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillStyle = "#8290a4";
+  ctx.strokeStyle = "#344357";
   ctx.beginPath();
   ctx.moveTo(margin.left, margin.top);
   ctx.lineTo(margin.left, margin.top + chartHeight);
@@ -215,15 +368,15 @@ function drawChart(results) {
     const barHeight = (result.elapsed_seconds / max) * (chartHeight - 22);
     const x = margin.left + slot * index + (slot - barWidth) / 2;
     const y = margin.top + chartHeight - barHeight;
-    ctx.fillStyle = index === 0 ? "#8996ad" : "#5272c5";
+    ctx.fillStyle = index === 0 ? "#67768a" : "#56cba8";
     ctx.fillRect(x, y, barWidth, barHeight);
-    ctx.fillStyle = "#33415c";
+    ctx.fillStyle = "#c5d0df";
     ctx.textAlign = "center";
     ctx.fillText(`${result.elapsed_seconds.toFixed(3)} s`, x + barWidth / 2, y - 5);
     ctx.fillText(result.label, x + barWidth / 2, margin.top + chartHeight + 20);
   });
   ctx.textAlign = "right";
-  ctx.fillStyle = "#65728a";
+  ctx.fillStyle = "#8290a4";
   ctx.fillText("elapsed seconds", margin.left - 8, margin.top + 10);
 }
 
@@ -267,3 +420,6 @@ document.querySelector("#benchmark-form").addEventListener("submit", async (even
 window.addEventListener("resize", () => {
   if (lastBenchmarkResults) drawChart(lastBenchmarkResults);
 });
+
+createWorkerLanes();
+resetPipeline();
