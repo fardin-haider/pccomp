@@ -75,6 +75,8 @@ h1 { margin: 0; color: #f0f4fb; font-size: clamp(1.7rem, 3.2vw, 2.45rem); letter
 
 .speed-control output, .progress-control output { min-width: 45px; color: #dbe8f4; font-size: .75rem; letter-spacing: 0; text-align: right; }
 
+#replay-count { color: #8290a4; font-size: .65rem; font-weight: 500; letter-spacing: 0; }
+
 .pipeline-board { display: grid; grid-template-columns: minmax(105px, .7fr) minmax(125px, .9fr) minmax(170px, 1.1fr) minmax(125px, .9fr) minmax(105px, .7fr); gap: 8px; align-items: stretch; min-width: 0; overflow-x: auto; }
 
 .pipeline-card { overflow: hidden; }
@@ -101,9 +103,9 @@ h1 { margin: 0; color: #f0f4fb; font-size: clamp(1.7rem, 3.2vw, 2.45rem); letter
 
 .input-station .chunk { animation: chunk-arrive var(--chunk-animation-duration, 320ms) ease-out; }
 
-.workers-station { padding: 13px 10px 9px; }
+.workers-station { min-height: 380px; padding: 13px 10px 9px; }
 
-.worker-lanes { display: grid; gap: 6px; max-height: 211px; overflow-y: auto; padding: 12px 1px 2px; scrollbar-color: #35465a #111a26; }
+.worker-lanes { display: grid; gap: 6px; padding: 12px 1px 2px; }
 
 .worker-lane { display: grid; grid-template-columns: 39px minmax(0, 1fr); align-items: center; gap: 6px; min-height: 34px; padding: 4px 5px; border: 1px solid #29384a; border-radius: 5px; background: #131e2b; }
 
@@ -197,17 +199,21 @@ button { font: inherit; }
 
 .benchmark-card summary small { margin-top: 3px; color: #8392a6; font-size: .65rem; }
 
-.benchmark-card > form, .benchmark-card > .status, .benchmark-card > canvas, .benchmark-card > .table-wrap { margin-right: 17px; margin-left: 17px; }
+.benchmark-card > form, .benchmark-card > .status, .benchmark-card > canvas, .benchmark-card > .benchmark-note, .benchmark-card > .table-wrap { margin-right: 17px; margin-left: 17px; }
 
 .benchmark-card > form { margin-top: 4px; }
 
 .benchmark-card > .status { margin-top: 9px; }
+
+.benchmark-note { margin-top: 5px; color: #8290a4; font-size: .65rem; line-height: 1.45; }
 
 .status { min-height: 1.4em; margin: 14px 0 0; color: #91a0b3; font-size: .72rem; line-height: 1.45; }
 
 .status.error { color: #ff8992; }
 
 .result { margin-top: 16px; padding-top: 14px; border-top: 1px solid #293749; }
+
+.compression-note { margin: 0 0 13px; color: #b7c5d6; font-size: .72rem; line-height: 1.45; }
 
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px; margin-bottom: 13px; }
 

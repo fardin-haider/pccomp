@@ -1,10 +1,12 @@
 import json
+import os
+import sys
 import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
 
-from ui.app import create_app
+from ui.app import _run_process, create_app
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +35,7 @@ class UiAppTests(unittest.TestCase):
             "replay-end",
             "replay-speed",
             "replay-progress",
+            "replay-count",
             "input-chunks",
             "buffer-chunks",
             "worker-lanes",
@@ -44,6 +47,12 @@ class UiAppTests(unittest.TestCase):
         self.assertIn('id="play-replay" class="control-button primary" aria-label="Play animation" aria-pressed="true"', page)
         self.assertIn('id="pause-replay" class="control-button" aria-label="Pause animation" aria-pressed="false"', page)
         self.assertIn("0 / 0", page)
+        self.assertIn("Replaying 0 events", page)
+        self.assertIn('name="threads" min="1" max="64" value="4"', page)
+        self.assertIn('name="chunk_kib" min="4" max="65536" value="1024"', page)
+        self.assertIn('name="window" min="1" max="1024" value="8"', page)
+        self.assertIn('name="runs" min="1" max="25" value="5"', page)
+        self.assertIn("Small inputs are dominated by process start-up", page)
         self.assertIn("Watch your data move.", page)
 
     @staticmethod
@@ -98,6 +107,7 @@ class UiAppTests(unittest.TestCase):
             data={
                 "chunk_kib": "4",
                 "window": "8",
+                "runs": "5",
                 "file": (BytesIO(b"z" * 8192), "bench.bin"),
             },
             content_type="multipart/form-data",
@@ -107,6 +117,28 @@ class UiAppTests(unittest.TestCase):
         self.assertEqual([result["label"] for result in results],
                          ["Serial", "1 thread(s)", "2 thread(s)", "4 thread(s)", "8 thread(s)"])
         self.assertTrue(all(result["output_bytes"] for result in results))
+        self.assertTrue(all(result["runs"] == 5 for result in results))
+        self.assertTrue(all(result["speedup"] > 0 for result in results))
+
+    @unittest.skipUnless(hasattr(os, "wait4"), "os.wait4 is unavailable")
+    def test_peak_memory_is_measured_for_each_child_process(self):
+        script = (
+            "import sys\n"
+            "data = bytearray(int(sys.argv[1]))\n"
+            "for index in range(0, len(data), 4096): data[index] = 1\n"
+            "print('child complete', file=sys.stderr)\n"
+        )
+        small_code, small_stderr, small_peak = _run_process(
+            [sys.executable, "-c", script, str(4 * 1024 * 1024)]
+        )
+        large_code, large_stderr, large_peak = _run_process(
+            [sys.executable, "-c", script, str(48 * 1024 * 1024)]
+        )
+        self.assertEqual(small_code, 0)
+        self.assertEqual(large_code, 0)
+        self.assertEqual(small_stderr.strip(), "child complete")
+        self.assertEqual(large_stderr.strip(), "child complete")
+        self.assertGreater(large_peak, small_peak + 20)
 
     def test_rejects_invalid_compression_options(self):
         response = self.client.post(

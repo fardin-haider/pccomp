@@ -8,6 +8,7 @@ const replaySpeed = document.querySelector("#replay-speed");
 const speedValue = document.querySelector("#speed-value");
 const replayProgress = document.querySelector("#replay-progress");
 const replayPosition = document.querySelector("#replay-position");
+const replayCount = document.querySelector("#replay-count");
 const pipelineStatus = document.querySelector("#pipeline-status");
 const playbackEvents = [];
 const chunkNodes = new Map();
@@ -51,7 +52,8 @@ function updatePlaybackStatus() {
 function updatePlaybackProgress() {
   replayProgress.max = playbackEvents.length;
   replayProgress.value = playbackIndex;
-  replayPosition.value = `${playbackIndex} / ${playbackEvents.length}`;
+  replayPosition.value = `Event ${playbackIndex} / ${playbackEvents.length}`;
+  replayCount.textContent = `Replaying ${playbackEvents.length} events`;
 }
 
 function notifyPlaybackWaiters() {
@@ -350,7 +352,7 @@ function showMetrics(metrics, downloadUrl, downloadName) {
     ["Input", fmtBytes(metrics.input_bytes)],
     ["Output", fmtBytes(metrics.output_bytes)],
     ["Output / input", metrics.ratio === null ? "—" : `${metrics.ratio.toFixed(3)}×`],
-    ["Time", `${metrics.elapsed_seconds.toFixed(3)} s`],
+    ["Compressor time", `${metrics.elapsed_seconds.toFixed(3)} s`],
     ["Peak memory", metrics.peak_memory_mib === null ? "—" : `${metrics.peak_memory_mib.toFixed(1)} MiB`],
   ];
   values.forEach(([label, value]) => {
@@ -358,12 +360,21 @@ function showMetrics(metrics, downloadUrl, downloadName) {
     cell.className = "metric";
     const caption = document.createElement("span");
     caption.textContent = label;
+    if (label === "Compressor time") {
+      caption.title = "Wall-clock time of the pccomp run. The animation is a slowed-down replay of recorded events.";
+    }
     const strong = document.createElement("strong");
     strong.textContent = value;
     cell.append(caption, strong);
     metricsGrid.append(cell);
   });
   resultBox.append(metricsGrid);
+  if (metrics.input_bytes > 0 && metrics.output_bytes >= metrics.input_bytes * 0.99) {
+    const note = document.createElement("p");
+    note.className = "compression-note";
+    note.textContent = "This data is already compressed, so run-length encoding can't shrink it.";
+    resultBox.append(note);
+  }
   const link = document.createElement("a");
   link.className = "download";
   link.href = downloadUrl;
@@ -450,7 +461,7 @@ function drawChart(results) {
   canvas.height = height * scale;
   ctx.scale(scale, scale);
   ctx.clearRect(0, 0, width, height);
-  const margin = { left: 58, right: 12, top: 20, bottom: 42 };
+  const margin = { left: 42, right: 12, top: 20, bottom: 42 };
   const chartWidth = width - margin.left - margin.right;
   const chartHeight = height - margin.top - margin.bottom;
   const max = Math.max(...results.map((result) => result.elapsed_seconds), 0.001);
@@ -473,11 +484,16 @@ function drawChart(results) {
     ctx.fillStyle = "#c5d0df";
     ctx.textAlign = "center";
     ctx.fillText(`${result.elapsed_seconds.toFixed(3)} s`, x + barWidth / 2, y - 5);
-    ctx.fillText(result.label, x + barWidth / 2, margin.top + chartHeight + 20);
+    ctx.fillText(index === 0 ? "Serial" : `${result.threads}T`,
+      x + barWidth / 2, margin.top + chartHeight + 20);
   });
-  ctx.textAlign = "right";
+  ctx.save();
+  ctx.translate(12, margin.top + chartHeight / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center";
   ctx.fillStyle = "#8290a4";
-  ctx.fillText("elapsed seconds", margin.left - 8, margin.top + 10);
+  ctx.fillText("elapsed seconds", 0, 0);
+  ctx.restore();
 }
 
 document.querySelector("#benchmark-form").addEventListener("submit", async (event) => {
@@ -494,11 +510,12 @@ document.querySelector("#benchmark-form").addEventListener("submit", async (even
     if (!response.ok) throw new Error(payload.error || "Benchmark failed.");
     drawChart(payload.results);
     const table = document.createElement("table");
-    table.innerHTML = "<thead><tr><th>Mode</th><th>Time</th><th>Output</th><th>Peak memory</th></tr></thead>";
+    table.innerHTML = "<thead><tr><th>Mode</th><th>Median time / speedup</th><th>Output</th><th>Peak memory</th></tr></thead>";
     const body = document.createElement("tbody");
     payload.results.forEach((result) => {
       const row = document.createElement("tr");
-      [result.label, `${result.elapsed_seconds.toFixed(3)} s`, fmtBytes(result.output_bytes),
+      const speedup = result.speedup === null ? "—" : `${result.speedup.toFixed(1)}x`;
+      [result.label, `${result.elapsed_seconds.toFixed(3)} s (${speedup})`, fmtBytes(result.output_bytes),
         result.peak_memory_mib === null ? "—" : `${result.peak_memory_mib.toFixed(1)} MiB`]
         .forEach((value) => {
           const cell = document.createElement("td");
