@@ -1,7 +1,9 @@
 import json
 import os
 import re
+import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -47,17 +49,40 @@ def _metrics(lines, started):
                 ratio=float(match.group(3)),
                 chunks=int(match.group(4)),
             )
-        if "elapsed " in line and line.endswith(" s"):
-            try:
-                result["elapsed_seconds"] = float(line.rsplit("elapsed ", 1)[1][:-2])
-            except ValueError:
-                pass
         if "peak memory " in line and line.endswith(" MiB"):
             try:
                 result["peak_memory_mib"] = float(line.rsplit("peak memory ", 1)[1][:-4])
             except ValueError:
                 pass
     return result
+
+
+def _wait_for_process(proc):
+    stderr = proc.stderr.read() if proc.stderr is not None else ""
+    if hasattr(os, "wait4"):
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+        peak_memory_mib = usage.ru_maxrss / divisor
+    else:
+        proc.returncode = proc.wait()
+        peak_memory_mib = None
+    if proc.stderr is not None:
+        proc.stderr.close()
+    return proc.returncode, stderr, peak_memory_mib
+
+
+def _run_process(command):
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+    )
+    return _wait_for_process(proc)
 
 
 def create_app(binary=DEFAULT_BINARY, output_dir=None):
@@ -89,7 +114,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
             return jsonify(error="Mode must be compress or decompress."), 400
         try:
             threads = _integer(request.form, "threads", 4, 1, 64)
-            chunk_kib = _integer(request.form, "chunk_kib", 64, 4, 65536)
+            chunk_kib = _integer(request.form, "chunk_kib", 1024, 4, 65536)
             window = _integer(request.form, "window", threads * 2, 1, 1024)
         except ValueError:
             return jsonify(
@@ -155,8 +180,10 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                             lines.append(line)
                     else:
                         lines.append(line)
-                return_code = proc.wait()
+                return_code, _, peak_memory_mib = _wait_for_process(proc)
                 metrics = _metrics(lines, started)
+                if peak_memory_mib is not None:
+                    metrics["peak_memory_mib"] = peak_memory_mib
                 if return_code == 0:
                     token = uuid.uuid4().hex
                     saved_path = app.config["OUTPUT_DIR"] / f"{token}.bin"
@@ -222,11 +249,12 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
         if uploaded is None or not uploaded.filename:
             return jsonify(error="Choose a file to benchmark."), 400
         try:
-            chunk_kib = _integer(request.form, "chunk_kib", 64, 4, 65536)
+            chunk_kib = _integer(request.form, "chunk_kib", 1024, 4, 65536)
             window = _integer(request.form, "window", 8, 1, 1024)
+            runs = _integer(request.form, "runs", 5, 1, 25)
         except ValueError:
             return jsonify(
-                error="Chunk size must be 4-65536 KiB and window must be 1-1024."
+                error="Chunk size must be 4-65536 KiB, window must be 1-1024, and runs must be 1-25."
             ), 400
         job_dir = Path(tempfile.mkdtemp(prefix="bench-", dir=app.config["OUTPUT_DIR"]))
         input_path = job_dir / "input"
@@ -235,7 +263,6 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
         modes = [("Serial", None)] + [(f"{count} thread(s)", count) for count in (1, 2, 4, 8)]
         try:
             for index, (label, threads) in enumerate(modes):
-                output_path = job_dir / f"result-{index}.pcc"
                 if threads is None:
                     options = ["compress", "-s", "-c", str(chunk_kib), "-v"]
                 else:
@@ -243,27 +270,42 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                         "compress", "-t", str(threads), "-c", str(chunk_kib),
                         "-w", str(window), "-v",
                     ]
-                command = [
-                    app.config["PCCOMP_BINARY"], *options, str(input_path), str(output_path)
-                ]
-                started = time.perf_counter()
-                completed = subprocess.run(
-                    command,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    shell=False,
-                    check=False,
+                run_metrics = []
+                for run in range(runs):
+                    output_path = job_dir / f"result-{index}-{run}.pcc"
+                    command = [
+                        app.config["PCCOMP_BINARY"], *options, str(input_path), str(output_path)
+                    ]
+                    started = time.perf_counter()
+                    return_code, stderr, peak_memory_mib = _run_process(command)
+                    metrics = _metrics(stderr.splitlines(), started)
+                    if peak_memory_mib is not None:
+                        metrics["peak_memory_mib"] = peak_memory_mib
+                    if return_code != 0:
+                        return jsonify(
+                            error=stderr.strip() or f"pccomp exited with {return_code}",
+                            label=label,
+                        ), 500
+                    run_metrics.append(metrics)
+                results.append({
+                    "label": label,
+                    "threads": threads,
+                    "runs": runs,
+                    **run_metrics[-1],
+                    "elapsed_seconds": statistics.median(
+                        metric["elapsed_seconds"] for metric in run_metrics
+                    ),
+                    "peak_memory_mib": statistics.median(
+                        metric["peak_memory_mib"] for metric in run_metrics
+                        if metric["peak_memory_mib"] is not None
+                    ) if any(metric["peak_memory_mib"] is not None for metric in run_metrics) else None,
+                })
+            serial_time = results[0]["elapsed_seconds"]
+            for result in results:
+                result["speedup"] = (
+                    serial_time / result["elapsed_seconds"]
+                    if result["elapsed_seconds"] > 0 else None
                 )
-                metrics = _metrics(completed.stderr.splitlines(), started)
-                if completed.returncode != 0:
-                    return jsonify(
-                        error=completed.stderr.strip() or f"pccomp exited with {completed.returncode}",
-                        label=label,
-                    ), 500
-                results.append({"label": label, "threads": threads, **metrics})
             return jsonify(results=results)
         except OSError:
             app.logger.exception("pccomp benchmark failed")

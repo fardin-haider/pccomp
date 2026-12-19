@@ -39,7 +39,8 @@
           </label>
           <label class="progress-control">EVENT
             <span><input id="replay-progress" type="range" min="0" max="0" value="0" aria-label="Playback event position">
-            <output id="replay-position">0 / 0</output></span>
+            <output id="replay-position">Event 0 / 0</output></span>
+            <small id="replay-count">Replaying 0 events</small>
           </label>
         </div>
 
@@ -102,7 +103,7 @@
                 <input type="number" name="threads" min="1" max="64" value="4">
               </label>
               <label>Chunk size <span class="unit">(KiB)</span>
-                <input type="number" name="chunk_kib" min="4" max="65536" value="64">
+                <input type="number" name="chunk_kib" min="4" max="65536" value="1024">
               </label>
               <label>Window
                 <input type="number" name="window" min="1" max="1024" value="8">
@@ -120,15 +121,19 @@
               <input type="file" name="file" required>
             </label>
             <label>Chunk size (KiB)
-              <input type="number" name="chunk_kib" min="4" max="65536" value="64">
+              <input type="number" name="chunk_kib" min="4" max="65536" value="1024">
             </label>
             <label>Window
               <input type="number" name="window" min="1" max="1024" value="8">
+            </label>
+            <label>Runs
+              <input type="number" name="runs" min="1" max="25" value="5">
             </label>
             <button type="submit" id="benchmark-button" class="control-button">Run benchmark</button>
           </form>
           <p id="benchmark-status" class="status" role="status">Choose a file to compare modes.</p>
           <canvas id="benchmark-chart" width="760" height="300" aria-label="Benchmark elapsed time chart"></canvas>
+          <p class="benchmark-note">Small inputs are dominated by process start-up; see the technical report for the 200 MiB results.</p>
           <div id="benchmark-results" class="table-wrap"></div>
         </details>
         <footer>Powered by the existing pccomp binary.</footer>
