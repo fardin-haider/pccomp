@@ -200,7 +200,7 @@ Phase 4 change (format v2, magic `PCC1` -> `PCC2`): the end record was added bec
 ## 6. Command-line interface
 
 ```
-pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-v] INPUT OUTPUT
+pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
 pccomp decompress [-v] INPUT OUTPUT
 pccomp --help | --version
 ```
@@ -210,7 +210,12 @@ pccomp --help | --version
 | `-t` | number of online CPUs | 1–64 | Worker threads |
 | `-c` | 64 KiB | 4–65536 KiB | Chunk size |
 | `-w` | 2 × threads | 1–1024 | Window size (max chunks in flight) |
+| `-s` | off | | Single-threaded baseline, no pipeline |
 | `-v` | off | | Print per-worker counts, timings, and ratio to stderr |
+| `--events` | off | | Report threaded pipeline progress events to stderr |
+
+`--events` is available only for the threaded pipeline and cannot be combined
+with `-s`.
 
 Exit codes: `0` success, `1` usage error, `2` I/O error, `3` corrupt input (decompress), `4` internal error.
 
@@ -248,7 +253,7 @@ pccomp/
 │   └── bench.sh               # timing table for 1, 2, 4, 8 threads
 └── docs/
     ├── ARCHITECTURE.md        # this document
-    └── report.md              # STAR-format technical report
+    └── technical-report.md    # STAR-format technical report
 ```
 
 ---
@@ -308,8 +313,8 @@ Each phase ends with a **check** that must pass before the next phase starts. Co
 ### Phase 6: Benchmark and report (≈2 h)
 
 - `bench/bench.sh`: run compress with 1, 2, 4, and 8 threads on a 200 MB file, three runs each, record the median.
-- Put the results table and speedup into `docs/report.md`. Be honest: on a 2-core machine the speedup will flatten, and that is a finding worth explaining (I/O bound, memory bandwidth, context switches).
-- Write `docs/report.md` in STAR format (see §10).
+- Put the results table and speedup into `docs/technical-report.md`. Be honest: on a 2-core machine the speedup will flatten, and that is a finding worth explaining (I/O bound, memory bandwidth, context switches).
+- Write `docs/technical-report.md` in STAR format (see §10).
 - **Check:** every number in the report can be reproduced by running `bench/bench.sh`.
 
 ### Phase 7: Demo and submission (user task, ≈2 h)
@@ -344,7 +349,7 @@ Work one phase per session, and review the diff before starting the next one. Th
 
 ## 10. Report plan (STAR format)
 
-Each challenge in `docs/report.md` follows Situation, Task, Action, Result. Plan these challenges in advance; you will hit them while building:
+Each challenge in `docs/technical-report.md` follows Situation, Task, Action, Result. Plan these challenges in advance; you will hit them while building:
 
 1. **Deadlock or hang at shutdown:** the producer blocked forever on a full buffer after a worker failed. *Action:* workers keep draining on error; poison pills. *Result:* no hangs in 50 runs under tsan.
 2. **Out-of-order output:** threads finish chunks in any order. *Action:* results table indexed by chunk id plus an ordered writer. *Result:* output is byte-identical for every thread count.
@@ -374,6 +379,6 @@ Use your own bugs where they happen. Real debugging stories score better than ge
 - [ ] `make tsan` run 50 times: no races.
 - [ ] Byte-identical output for 1, 2, 4, and 8 threads on every test input.
 - [ ] Corrupt input exits with code 3 and does not crash (valgrind clean).
-- [ ] `docs/report.md` in STAR format, with a benchmark table reproducible by `bench/bench.sh`.
+- [ ] `docs/technical-report.md` in STAR format, with a benchmark table reproducible by `bench/bench.sh`.
 - [ ] README with build steps and example output.
 - [ ] GitHub repository linked from the report; video demo 2–5 minutes, embedded in the submission.

@@ -1,19 +1,51 @@
-# pccomp
+# pccomp: a parallel file compressor that shows its threads working
 
-A parallel file compressor in C with POSIX threads, built for CSE323
-(Operating Systems), Option 1.
+## Demo video
 
-`pccomp` splits a file into chunks and compresses them on several threads at
-once with run-length encoding (RLE). The output is byte-identical no matter how
-many threads you use, and decompression restores the exact original file.
-The compression itself is deliberately simple. The project is about the OS
-concepts: threads, a bounded buffer guarded by semaphores and a mutex, a
-condition variable for ordered output, a sliding window that bounds memory,
-and clean shutdown with poison pills.
+[![Watch the 2-5 minute demo](docs/images/pipeline.png)](VIDEO_URL_HERE)
 
-- How it works, in depth: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- Technical report (STAR format, benchmark results): [docs/report.md](docs/report.md)
-- Demo video script: [docs/DEMO.md](docs/DEMO.md)
+[Watch the 2-5 minute demo](VIDEO_URL_HERE)
+
+## Pipeline view
+
+![The animated pipeline view](docs/images/pipeline.png)
+
+## What it is
+
+`pccomp` splits files into chunks and compresses them concurrently with POSIX
+threads. A writer emits completed chunks in their original order, regardless
+of which worker finishes first. The sliding window keeps memory bounded while
+the workers run. RLE is deliberately simple so the project can focus on thread
+coordination rather than codec complexity.
+
+## Highlights
+
+- Bounded memory through a sliding window.
+- Failure handling drains the pipeline instead of deadlocking.
+- Byte-identical compressed output at any thread count.
+- Clean ThreadSanitizer, AddressSanitizer, and valgrind runs.
+- A live web UI with an animated view of pipeline progress.
+
+## Skills demonstrated
+
+C, POSIX threads, semaphores, mutexes, condition variables, testing and
+benchmarking, and a Flask web UI.
+
+## Quick start
+
+Run on Linux or WSL:
+
+    make
+    make test
+    ./ui/run.sh
+
+The web UI also needs Flask; installation steps are below.
+
+## Documentation
+
+- [Technical report](docs/technical-report.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Demo video script](docs/DEMO.md)
 
 ## How it works (short version)
 
@@ -162,10 +194,3 @@ per 64 KiB chunk). The demo and benchmark use generated data with runs in it.
 - **`make: gcc: No such file or directory`**: run step 2 of the setup
   (`sudo apt install -y build-essential`).
 - **`make valgrind` fails with `valgrind: not found`**: `sudo apt install -y valgrind`.
-
-## Before submitting
-
-- Re-run `make bench` on your own machine and copy `bench/results.md` into
-  §5 of `docs/report.md`. Update the numbers quoted in §4 of the report.
-- Fill in the GitHub and video links in §8 of the report.
-- Check that the GitHub repository opens in a private browser window.
