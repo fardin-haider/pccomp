@@ -25,10 +25,14 @@ class UiAppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
         for element_id in (
+            "replay-restart",
+            "replay-back",
             "play-replay",
             "pause-replay",
             "step-replay",
+            "replay-end",
             "replay-speed",
+            "replay-progress",
             "input-chunks",
             "buffer-chunks",
             "worker-lanes",
@@ -37,6 +41,9 @@ class UiAppTests(unittest.TestCase):
             "window-slots",
         ):
             self.assertIn(f'id="{element_id}"', page)
+        self.assertIn('id="play-replay" class="control-button primary" aria-label="Play animation" aria-pressed="true"', page)
+        self.assertIn('id="pause-replay" class="control-button" aria-label="Pause animation" aria-pressed="false"', page)
+        self.assertIn("0 / 0", page)
         self.assertIn("Watch your data move.", page)
 
     @staticmethod
