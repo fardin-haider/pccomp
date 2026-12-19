@@ -6,14 +6,17 @@ const processButton = document.querySelector("#process-button");
 const resultBox = document.querySelector("#result");
 const replaySpeed = document.querySelector("#replay-speed");
 const speedValue = document.querySelector("#speed-value");
+const replayProgress = document.querySelector("#replay-progress");
+const replayPosition = document.querySelector("#replay-position");
 const pipelineStatus = document.querySelector("#pipeline-status");
-const pendingEvents = [];
+const playbackEvents = [];
 const chunkNodes = new Map();
 let replaying = false;
 let replayPaused = false;
 let stepBudget = 0;
 let playbackWaiters = [];
-let previousEventTime = 0;
+let playbackIndex = 0;
+let playbackGeneration = 0;
 let lastBenchmarkResults = null;
 
 const setStatus = (element, text, isError = false) => {
@@ -36,9 +39,19 @@ const fmtBytes = (value) => {
 const workerColor = (worker) => `hsl(${(worker * 67 + 150) % 360} 68% 58%)`;
 
 function updatePlaybackStatus() {
-  pipelineStatus.textContent = replayPaused ? "PAUSED" : (replaying || pendingEvents.length ? "RUNNING" : "READY");
-  pipelineStatus.classList.toggle("running", !replayPaused && (replaying || pendingEvents.length > 0));
+  pipelineStatus.textContent = replayPaused ? "PAUSED" : (replaying || playbackIndex < playbackEvents.length ? "RUNNING" : "READY");
+  pipelineStatus.classList.toggle("running", !replayPaused && (replaying || playbackIndex < playbackEvents.length));
   pipelineStatus.classList.toggle("paused", replayPaused);
+  document.querySelector("#play-replay").classList.toggle("active", !replayPaused);
+  document.querySelector("#play-replay").setAttribute("aria-pressed", String(!replayPaused));
+  document.querySelector("#pause-replay").classList.toggle("active", replayPaused);
+  document.querySelector("#pause-replay").setAttribute("aria-pressed", String(replayPaused));
+}
+
+function updatePlaybackProgress() {
+  replayProgress.max = playbackEvents.length;
+  replayProgress.value = playbackIndex;
+  replayPosition.value = `${playbackIndex} / ${playbackEvents.length}`;
 }
 
 function notifyPlaybackWaiters() {
@@ -69,7 +82,7 @@ function createWorkerLanes() {
   }
 }
 
-function resetPipeline() {
+function clearPipelineBoard() {
   chunkNodes.clear();
   document.querySelector("#input-chunks").replaceChildren();
   document.querySelector("#buffer-chunks").replaceChildren();
@@ -88,14 +101,22 @@ function resetPipeline() {
     }),
   );
   createWorkerLanes();
-  pendingEvents.length = 0;
-  previousEventTime = 0;
+}
+
+function resetPipeline() {
+  playbackGeneration += 1;
+  replaying = false;
+  clearPipelineBoard();
+  playbackEvents.length = 0;
+  playbackIndex = 0;
   stepBudget = 0;
   replayPaused = false;
+  notifyPlaybackWaiters();
+  updatePlaybackProgress();
   updatePlaybackStatus();
 }
 
-function moveChunk(node, target, worker) {
+function moveChunk(node, target, worker, animate = true) {
   if (!node || !target) return;
   const before = node.getBoundingClientRect();
   if (worker !== undefined && worker >= 0) {
@@ -104,13 +125,13 @@ function moveChunk(node, target, worker) {
   }
   target.append(node);
   const after = node.getBoundingClientRect();
-  if (typeof node.animate === "function" && before.width && after.width) {
+  if (animate && typeof node.animate === "function" && before.width && after.width) {
     node.animate(
       [
         { transform: `translate(${before.left - after.left}px, ${before.top - after.top}px)` },
         { transform: "translate(0, 0)" },
       ],
-      { duration: 360, easing: "cubic-bezier(.2,.8,.2,1)" },
+      { duration: 360 / Number(replaySpeed.value), easing: "cubic-bezier(.2,.8,.2,1)" },
     );
   }
 }
@@ -124,7 +145,7 @@ function updateWindow(event) {
   document.querySelector("#window-count").textContent = `${used} / ${windowSize} in flight`;
 }
 
-function showEvent(event) {
+function showEvent(event, animate = true) {
   const chunkId = String(event.chunk);
   const input = document.querySelector("#input-chunks");
   const buffer = document.querySelector("#buffer-chunks");
@@ -141,7 +162,7 @@ function showEvent(event) {
     chunk.setAttribute("aria-label", `Chunk ${event.chunk}`);
     chunkNodes.set(chunkId, chunk);
     input.append(chunk);
-    moveChunk(chunk, buffer);
+    moveChunk(chunk, buffer, undefined, animate);
   } else if (event.event === "worker_started") {
     const lane = document.querySelector(`.worker-lane[data-worker="${event.worker}"]`);
     if (lane) lane.classList.add("active");
@@ -150,17 +171,18 @@ function showEvent(event) {
     const chunk = chunkNodes.get(chunkId);
     if (lane) {
       lane.classList.add("active");
-      if (chunk) moveChunk(chunk, lane.querySelector(".chunk-track"), event.worker);
-      if (chunk) window.setTimeout(() => {
+      if (chunk) moveChunk(chunk, lane.querySelector(".chunk-track"), event.worker, animate);
+      if (chunk && animate) window.setTimeout(() => {
         if (chunkNodes.get(chunkId) === chunk) moveChunk(chunk, results, event.worker);
-      }, 280);
+      }, 280 / Number(replaySpeed.value));
+      else if (chunk) moveChunk(chunk, results, event.worker, false);
     } else if (chunk) {
-      moveChunk(chunk, results, event.worker);
+      moveChunk(chunk, results, event.worker, animate);
     }
   } else if (event.event === "chunk_written") {
     const chunk = chunkNodes.get(chunkId);
     if (chunk) {
-      moveChunk(chunk, output);
+      moveChunk(chunk, output, undefined, animate);
       chunkNodes.delete(chunkId);
       while (output.children.length > 30) output.firstElementChild.remove();
       output.scrollTop = output.scrollHeight;
@@ -176,59 +198,129 @@ function showEvent(event) {
   }
 }
 
+function waitForEventDelay(run) {
+  return new Promise((resolve) => {
+    let elapsed = 0;
+    let lastTick = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      if (run !== playbackGeneration) {
+        window.clearInterval(timer);
+        resolve(false);
+        return;
+      }
+      if (!replayPaused) elapsed += (now - lastTick) * Number(replaySpeed.value);
+      lastTick = now;
+      if (replayPaused && stepBudget > 0) {
+        stepBudget -= 1;
+        window.clearInterval(timer);
+        resolve("step");
+      } else if (elapsed >= 400) {
+        window.clearInterval(timer);
+        resolve(true);
+      }
+    }, 20);
+  });
+}
+
 async function replayEvents() {
   if (replaying) return;
+  const run = playbackGeneration;
   replaying = true;
   updatePlaybackStatus();
-  while (pendingEvents.length) {
-    let stepped = false;
-    if (replayPaused) {
-      while (replayPaused && stepBudget === 0) {
-        await new Promise((resolve) => playbackWaiters.push(resolve));
-      }
-      if (stepBudget > 0) {
-        stepBudget -= 1;
-        stepped = true;
+  while (run === playbackGeneration && playbackIndex < playbackEvents.length) {
+    while (run === playbackGeneration && replayPaused && stepBudget === 0) {
+      await new Promise((resolve) => playbackWaiters.push(resolve));
+    }
+    if (run !== playbackGeneration) break;
+    const stepped = replayPaused && stepBudget > 0;
+    if (stepped) {
+      stepBudget -= 1;
+    } else if (playbackIndex > 0) {
+      const ready = await waitForEventDelay(run);
+      if (run !== playbackGeneration) break;
+      if (!ready) continue;
+      if (ready === "step") {
+        showEvent(playbackEvents[playbackIndex]);
+        playbackIndex += 1;
+        updatePlaybackProgress();
+        continue;
       }
     }
-    const event = pendingEvents[0];
-    if (!stepped && previousEventTime && event.time_ms >= previousEventTime) {
-      let remaining = Math.min(1200, Math.max(30, (event.time_ms - previousEventTime) / Number(replaySpeed.value)));
-      await new Promise((resolve) => {
-        let lastTick = Date.now();
-        const timer = window.setInterval(() => {
-          const now = Date.now();
-          if (!replayPaused) remaining -= now - lastTick;
-          lastTick = now;
-          if (replayPaused && stepBudget > 0) remaining = 0;
-          if (remaining <= 0) {
-            window.clearInterval(timer);
-            resolve();
-          }
-        }, 20);
-      });
-      if (replayPaused) continue;
-    }
-    pendingEvents.shift();
-    previousEventTime = event.time_ms;
-    showEvent(event);
+    if (replayPaused && !stepped && stepBudget === 0) continue;
+    showEvent(playbackEvents[playbackIndex]);
+    playbackIndex += 1;
+    updatePlaybackProgress();
   }
-  replaying = false;
-  updatePlaybackStatus();
+  if (run === playbackGeneration) {
+    replaying = false;
+    updatePlaybackStatus();
+  }
 }
 
 function enqueueEvent(event) {
-  pendingEvents.push(event);
+  playbackEvents.push(event);
+  updatePlaybackProgress();
   if (!replaying) replayEvents();
   updatePlaybackStatus();
 }
 
-document.querySelector("#play-replay").addEventListener("click", () => {
+function playPlayback() {
   replayPaused = false;
   stepBudget = 0;
   notifyPlaybackWaiters();
   updatePlaybackStatus();
   if (!replaying) replayEvents();
+}
+
+function restartPlayback() {
+  playbackGeneration += 1;
+  replaying = false;
+  replayPaused = false;
+  stepBudget = 0;
+  notifyPlaybackWaiters();
+  clearPipelineBoard();
+  playbackIndex = 0;
+  updatePlaybackProgress();
+  updatePlaybackStatus();
+  replayEvents();
+}
+
+function renderPlaybackPosition(position) {
+  playbackGeneration += 1;
+  replaying = false;
+  replayPaused = true;
+  stepBudget = 0;
+  notifyPlaybackWaiters();
+  playbackIndex = Math.max(0, Math.min(playbackEvents.length, position));
+  clearPipelineBoard();
+  for (let index = 0; index < playbackIndex; index += 1) {
+    showEvent(playbackEvents[index], false);
+  }
+  updatePlaybackProgress();
+  updatePlaybackStatus();
+}
+
+function skipToEnd() {
+  playbackGeneration += 1;
+  replaying = false;
+  replayPaused = false;
+  stepBudget = 0;
+  notifyPlaybackWaiters();
+  clearPipelineBoard();
+  for (const event of playbackEvents) showEvent(event, false);
+  playbackIndex = playbackEvents.length;
+  updatePlaybackProgress();
+  updatePlaybackStatus();
+}
+
+function stepBack() {
+  renderPlaybackPosition(playbackIndex - 1);
+}
+
+document.querySelector("#replay-restart").addEventListener("click", restartPlayback);
+document.querySelector("#play-replay").addEventListener("click", () => {
+  playPlayback();
 });
 
 document.querySelector("#pause-replay").addEventListener("click", () => {
@@ -242,6 +334,12 @@ document.querySelector("#step-replay").addEventListener("click", () => {
   notifyPlaybackWaiters();
   updatePlaybackStatus();
   if (!replaying) replayEvents();
+});
+
+document.querySelector("#replay-back").addEventListener("click", stepBack);
+document.querySelector("#replay-end").addEventListener("click", skipToEnd);
+replayProgress.addEventListener("input", () => {
+  renderPlaybackPosition(Number(replayProgress.value));
 });
 
 function showMetrics(metrics, downloadUrl, downloadName) {
@@ -298,7 +396,7 @@ async function readEventStream(response) {
     }
     if (done) break;
   }
-  while (replaying || pendingEvents.length) {
+  while (replaying || playbackIndex < playbackEvents.length) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   if (!complete) throw new Error("The server ended without a result.");
@@ -311,7 +409,9 @@ modeInput.addEventListener("change", () => {
 });
 
 replaySpeed.addEventListener("input", () => {
-  speedValue.value = `${Number(replaySpeed.value).toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}×`;
+  const speed = Number(replaySpeed.value);
+  speedValue.value = `${speed.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}×`;
+  document.documentElement.style.setProperty("--chunk-animation-duration", `${320 / speed}ms`);
 });
 
 processForm.addEventListener("submit", async (event) => {
