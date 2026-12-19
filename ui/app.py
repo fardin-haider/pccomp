@@ -1,9 +1,9 @@
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BINARY = ROOT / "pccomp"
 EVENT_PREFIX = "PCCOMP_EVENT "
 STATS_RE = re.compile(r"(\d+) bytes -> (\d+) bytes \(ratio ([\d.]+)\), (\d+) chunks")
+TIME_MEMORY_RE = re.compile(r"PCCOMP_PEAK_MEMORY_KIB=(\d+)")
+TIME_COMMAND = shutil.which("time")
 
 
 def _integer(form, name, default, minimum, maximum):
@@ -59,22 +61,36 @@ def _metrics(lines, started):
 
 def _wait_for_process(proc):
     stderr = proc.stderr.read() if proc.stderr is not None else ""
-    if hasattr(os, "wait4"):
-        _, status, usage = os.wait4(proc.pid, 0)
-        proc.returncode = os.waitstatus_to_exitcode(status)
-        divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
-        peak_memory_mib = usage.ru_maxrss / divisor
-    else:
-        proc.returncode = proc.wait()
-        peak_memory_mib = None
+    proc.returncode = proc.wait()
+    peak_memory_mib = None
+    output = []
+    for line in stderr.splitlines(keepends=True):
+        match = TIME_MEMORY_RE.fullmatch(line.strip())
+        if match:
+            peak_memory_mib = int(match.group(1)) / 1024
+        else:
+            output.append(line)
+    stderr = "".join(output)
     if proc.stderr is not None:
         proc.stderr.close()
     return proc.returncode, stderr, peak_memory_mib
 
 
+def _process_command(command):
+    if TIME_COMMAND is None:
+        return command
+    return [
+        TIME_COMMAND,
+        "-f",
+        "PCCOMP_PEAK_MEMORY_KIB=%M",
+        "--",
+        *command,
+    ]
+
+
 def _run_process(command):
     proc = subprocess.Popen(
-        command,
+        _process_command(command),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -159,7 +175,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
             proc = None
             try:
                 proc = subprocess.Popen(
-                    command,
+                    _process_command(command),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -168,8 +184,13 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                     bufsize=1,
                     shell=False,
                 )
+                peak_memory_mib = None
                 for line in proc.stderr:
                     line = line.rstrip("\r\n")
+                    match = TIME_MEMORY_RE.fullmatch(line)
+                    if match:
+                        peak_memory_mib = int(match.group(1)) / 1024
+                        continue
                     if line.startswith(EVENT_PREFIX):
                         try:
                             event = json.loads(line[len(EVENT_PREFIX):])
@@ -180,7 +201,9 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                             lines.append(line)
                     else:
                         lines.append(line)
-                return_code, _, peak_memory_mib = _wait_for_process(proc)
+                return_code, _, measured_peak_memory_mib = _wait_for_process(proc)
+                if measured_peak_memory_mib is not None:
+                    peak_memory_mib = measured_peak_memory_mib
                 metrics = _metrics(lines, started)
                 if peak_memory_mib is not None:
                     metrics["peak_memory_mib"] = peak_memory_mib

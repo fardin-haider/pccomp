@@ -1,5 +1,5 @@
 import json
-import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -83,6 +83,7 @@ class UiAppTests(unittest.TestCase):
         completed = messages[-1]
         self.assertTrue(completed["ok"])
         self.assertEqual(completed["metrics"]["input_bytes"], len(source))
+        self.assertIsNotNone(completed["metrics"]["peak_memory_mib"])
         compressed_response = self.client.get(completed["download_url"])
         compressed = compressed_response.data
         compressed_response.close()
@@ -120,7 +121,7 @@ class UiAppTests(unittest.TestCase):
         self.assertTrue(all(result["runs"] == 5 for result in results))
         self.assertTrue(all(result["speedup"] > 0 for result in results))
 
-    @unittest.skipUnless(hasattr(os, "wait4"), "os.wait4 is unavailable")
+    @unittest.skipUnless(shutil.which("time"), "time is unavailable")
     def test_peak_memory_is_measured_for_each_child_process(self):
         script = (
             "import sys\n"
@@ -129,7 +130,7 @@ class UiAppTests(unittest.TestCase):
             "print('child complete', file=sys.stderr)\n"
         )
         small_code, small_stderr, small_peak = _run_process(
-            [sys.executable, "-c", script, str(4 * 1024 * 1024)]
+            [sys.executable, "-c", script, str(4 * 1024)]
         )
         large_code, large_stderr, large_peak = _run_process(
             [sys.executable, "-c", script, str(48 * 1024 * 1024)]
