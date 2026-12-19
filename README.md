@@ -2,9 +2,9 @@
 
 ## Demo video
 
-[![Watch the 2-5 minute demo](docs/images/pipeline.png)](VIDEO_URL_HERE)
+[![Watch the 3-4 minute demo](docs/images/pipeline.png)](VIDEO_URL_HERE)
 
-[Watch the 2-5 minute demo](VIDEO_URL_HERE)
+[Watch the 3-4 minute demo](VIDEO_URL_HERE)
 
 ## Pipeline view
 
@@ -45,7 +45,6 @@ The web UI also needs Flask; installation steps are below.
 
 - [Technical report](docs/technical-report.md)
 - [Architecture](docs/ARCHITECTURE.md)
-- [Demo video script](docs/DEMO.md)
 
 ## How it works (short version)
 
@@ -78,7 +77,7 @@ input --> producer --(bounded buffer)--> N workers --(results table)--> writer -
 | `src/log.c` | Messages to stderr |
 | `tests/` | Unit tests and end-to-end tests (`integration.sh`) |
 | `bench/` | Benchmark script, input generator, latest results |
-| `demo/demo.sh` | Guided demo for the video |
+| `demo/demo.sh` | Optional terminal-only guided demo |
 | `ui/` | Optional local Flask web interface |
 
 ## Setup on Windows (WSL)
@@ -113,7 +112,7 @@ WSL. It does not run natively on Windows or on macOS.
 
     make                    # build ./pccomp (warnings are errors)
     make test               # all unit tests + end-to-end tests (about 15 s)
-    sh demo/demo.sh         # guided demo, pauses before each step
+    sh demo/demo.sh         # optional terminal-only guided demo
 
 You should see `test_...: all passed` for each test and `integration: all
 passed` at the end.
@@ -184,8 +183,8 @@ per 64 KiB chunk). The demo and benchmark use generated data with runs in it.
 ## Troubleshooting
 
 - **`FATAL: ThreadSanitizer: unexpected memory mapping`** when running
-  `make tsan`, `make stress` or demo step 8. Newer kernels use more address
-  randomisation than ThreadSanitizer supports. Fix it for this session with
+  `make tsan` or `make stress`. Newer kernels use more address randomisation
+  than ThreadSanitizer supports. Fix it for this session with
   `sudo sysctl vm.mmap_rnd_bits=28`, then run the command again.
 - **`/bin/sh^M: bad interpreter` or `$'\r': command not found`**: a file got
   Windows line endings (CRLF). Unzip inside WSL as shown above rather than
