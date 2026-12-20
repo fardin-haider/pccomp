@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pressline · Inspector</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="pressline home"><span class="brand-mark">p</span> pressline</a>
+    <nav class="page-nav" aria-label="Pages">
+      <a href="/">Pipeline</a><span>|</span><a href="/inspect" class="active" aria-current="page">Inspector</a>
+    </nav>
+    <span class="local-badge"><span></span> LOCAL PROCESSING</span>
+  </header>
+
+  <main class="inspector-page">
+    <section class="inspector-card" aria-labelledby="inspector-title">
+      <div class="pipeline-heading">
+        <div>
+          <p class="eyebrow">PCC2 FILE INSPECTOR</p>
+          <h1 id="inspector-title">See inside your container.</h1>
+          <p class="subheading">Inspect the records in a .pcc file and verify its end record.</p>
+        </div>
+      </div>
+      <form id="inspect-form" class="inspector-upload">
+        <label>Choose a .pcc file
+          <input id="inspect-file" type="file" name="file" accept=".pcc,application/octet-stream" required>
+        </label>
+        <button type="submit" id="inspect-button" class="start-button">Inspect file <span>→</span></button>
+      </form>
+      <p id="inspect-status" class="status" role="status">Your file is checked locally.</p>
+      <div id="inspect-error" class="inspector-error" role="alert" hidden></div>
+
+      <section id="inspection-results" hidden aria-live="polite">
+        <div id="summary-card" class="summary-card"></div>
+        <section class="inspector-section">
+          <div class="section-title">
+            <div><p class="eyebrow">CHUNK MAP</p><h2>Storage method by chunk</h2></div>
+            <span class="method-legend"><i class="rle-swatch"></i> RLE <i class="raw-swatch"></i> RAW</span>
+          </div>
+          <div id="chunk-grid" class="chunk-grid" aria-label="Chunk storage methods"></div>
+          <p id="chunk-grid-note" class="muted-note"></p>
+        </section>
+
+        <section class="inspector-section">
+          <div class="section-title"><div><p class="eyebrow">RECORDS</p><h2>Chunk details</h2></div></div>
+          <div class="inspector-table-wrap">
+            <table class="inspector-table">
+              <thead><tr><th>Index</th><th>Method</th><th>Original</th><th>Stored</th><th>Ratio</th></tr></thead>
+              <tbody id="chunk-table"></tbody>
+            </table>
+          </div>
+          <p id="chunk-table-note" class="muted-note"></p>
+        </section>
+
+        <section class="inspector-section corruption-section">
+          <div class="section-title">
+            <div><p class="eyebrow">CORRUPTION LAB</p><h2>Try damaged copies</h2></div>
+          </div>
+          <p class="subheading">Every file ends with an end record, so even a cut between two records is caught.</p>
+          <div class="corruption-buttons">
+            <button type="button" class="control-button" data-action="truncate_halfway">Truncate halfway</button>
+            <button type="button" class="control-button" data-action="cut_before_end">Cut before the end record</button>
+            <button type="button" class="control-button" data-action="flip_byte">Flip one byte (random)</button>
+            <button type="button" class="control-button" data-action="append_bytes">Append extra bytes</button>
+          </div>
+          <div id="corruption-result" class="corruption-result" aria-live="polite" hidden></div>
+        </section>
+      </section>
+    </section>
+    <footer>Powered by the existing pressline binary.</footer>
+  </main>
+  <script src="{{ url_for('static', filename='inspect.js') }}" defer></script>
+</body>
+</html>

@@ -1,8 +1,10 @@
 import json
 import os
 import re
+import secrets
 import shutil
 import statistics
+import struct
 import subprocess
 import tempfile
 import threading
@@ -20,6 +22,23 @@ EVENT_PREFIX = "PRESSLINE_EVENT "
 STATS_RE = re.compile(r"(\d+) bytes -> (\d+) bytes \(ratio ([\d.]+)\), (\d+) chunks")
 TIME_MEMORY_RE = re.compile(r"PRESSLINE_PEAK_MEMORY_KIB=(\d+)")
 TIME_COMMAND = shutil.which("time")
+PCC_MAGIC = b"PCC2"
+PCC_RECORD_HEADER_SIZE = 9
+PCC_END_PAYLOAD_SIZE = 8
+PCC_MAX_RAW_LENGTH = 65536 * 1024
+PCC_MAX_RLE_LENGTH = 2 * PCC_MAX_RAW_LENGTH
+INSPECTOR_ACTIONS = {
+    "truncate_halfway",
+    "cut_before_end",
+    "flip_byte",
+    "append_bytes",
+}
+
+
+class PCCFormatError(Exception):
+    def __init__(self, public_message):
+        super().__init__(public_message)
+        self.public_message = public_message
 
 
 def _integer(form, name, default, minimum, maximum):
@@ -101,6 +120,160 @@ def _run_process(command):
     return _wait_for_process(proc)
 
 
+def _inspect_pcc(stream):
+    stream.seek(0, os.SEEK_END)
+    stored_size = stream.tell()
+    stream.seek(0)
+
+    def invalid(record, offset, reason):
+        raise PCCFormatError(
+            f"corrupt input at record {record} (byte offset {offset}): {reason}"
+        )
+
+    magic = stream.read(4)
+    if len(magic) != 4:
+        invalid(0, 0, "file is shorter than the 4-byte header")
+    if magic != PCC_MAGIC:
+        invalid(0, 0, "not a .pcc file (bad magic)")
+
+    offset = len(PCC_MAGIC)
+    chunks = []
+    total_original_size = 0
+    rle_chunks = 0
+    raw_chunks = 0
+    while True:
+        record_offset = offset
+        header = stream.read(PCC_RECORD_HEADER_SIZE)
+        if not header:
+            invalid(len(chunks), offset, "missing end record (file is truncated)")
+        if len(header) != PCC_RECORD_HEADER_SIZE:
+            invalid(len(chunks), offset, "truncated record header")
+        offset += PCC_RECORD_HEADER_SIZE
+        method_byte = header[0]
+        raw_length, payload_length = struct.unpack_from("<II", header, 1)
+
+        if method_byte == 0xFF:
+            if payload_length != PCC_END_PAYLOAD_SIZE:
+                invalid(len(chunks), record_offset, "end record with the wrong payload_len")
+            end_payload = stream.read(PCC_END_PAYLOAD_SIZE)
+            if len(end_payload) != PCC_END_PAYLOAD_SIZE:
+                invalid(len(chunks), record_offset, "truncated end record")
+            offset += PCC_END_PAYLOAD_SIZE
+            declared_chunks = raw_length
+            declared_size = struct.unpack("<Q", end_payload)[0]
+            if stream.read(1):
+                invalid(len(chunks), record_offset, "extra bytes after the end record")
+            if declared_chunks != len(chunks) or declared_size != total_original_size:
+                invalid(
+                    len(chunks),
+                    record_offset,
+                    "end record does not match the data (chunk count or size)",
+                )
+            return {
+                "magic": "PCC2",
+                "total_chunks": len(chunks),
+                "total_original_size": total_original_size,
+                "total_stored_size": stored_size,
+                "ratio": stored_size / total_original_size if total_original_size else 0,
+                "rle_chunks": rle_chunks,
+                "raw_chunks": raw_chunks,
+                "chunks": chunks,
+                "_end_record_offset": record_offset,
+            }
+
+        if raw_length == 0 or raw_length > PCC_MAX_RAW_LENGTH:
+            invalid(len(chunks), record_offset, "raw_len is 0 or larger than the biggest chunk")
+        if method_byte == 0:
+            if payload_length != raw_length:
+                invalid(
+                    len(chunks),
+                    record_offset,
+                    "RAW record whose payload_len differs from raw_len",
+                )
+            method = "RAW"
+        elif method_byte == 1:
+            if (
+                payload_length == 0
+                or payload_length % 2
+                or payload_length > min(PCC_MAX_RLE_LENGTH, 2 * raw_length)
+            ):
+                invalid(len(chunks), record_offset, "RLE payload_len is empty, odd or too large")
+            method = "RLE"
+        else:
+            invalid(len(chunks), record_offset, "unknown method byte")
+
+        remaining = payload_length
+        decoded_length = 0
+        while remaining:
+            amount = min(65536, remaining)
+            if method == "RLE":
+                amount -= amount % 2
+            payload = stream.read(amount)
+            if len(payload) != amount:
+                invalid(len(chunks), record_offset, "payload runs past the end of the file")
+            remaining -= amount
+            offset += amount
+            if method == "RLE":
+                for position in range(0, len(payload), 2):
+                    count = payload[position]
+                    decoded_length += count
+                    if count == 0 or decoded_length > raw_length:
+                        invalid(
+                            len(chunks),
+                            record_offset,
+                            "RLE payload does not decode to exactly raw_len bytes",
+                        )
+        if method == "RLE" and decoded_length != raw_length:
+            invalid(
+                len(chunks),
+                record_offset,
+                "RLE payload does not decode to exactly raw_len bytes",
+            )
+        chunks.append({
+            "index": len(chunks),
+            "method": method,
+            "original_length": raw_length,
+            "stored_length": payload_length,
+            "ratio": payload_length / raw_length,
+        })
+        total_original_size += raw_length
+        if method == "RLE":
+            rle_chunks += 1
+        else:
+            raw_chunks += 1
+
+
+def _copy_prefix(source, destination, length):
+    remaining = length
+    while remaining:
+        block = source.read(min(1024 * 1024, remaining))
+        if not block:
+            break
+        destination.write(block)
+        remaining -= len(block)
+
+
+def _make_corrupt_copy(source_path, destination_path, action, end_record_offset):
+    if action == "truncate_halfway":
+        with source_path.open("rb") as source, destination_path.open("wb") as destination:
+            source.seek(0, os.SEEK_END)
+            _copy_prefix(source, destination, source.tell() // 2)
+    elif action == "cut_before_end":
+        with source_path.open("rb") as source, destination_path.open("wb") as destination:
+            _copy_prefix(source, destination, end_record_offset)
+    elif action == "flip_byte":
+        shutil.copyfile(source_path, destination_path)
+        with destination_path.open("r+b") as damaged:
+            damaged.seek(secrets.randbelow(destination_path.stat().st_size))
+            byte = damaged.read(1)
+            damaged.seek(-1, os.SEEK_CUR)
+            damaged.write(bytes([byte[0] ^ 1]))
+    else:
+        shutil.copyfile(source_path, destination_path)
+        with destination_path.open("ab") as damaged:
+            damaged.write(b"\x00")
+
+
 def create_app(binary=DEFAULT_BINARY, output_dir=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
@@ -119,6 +292,63 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/inspect")
+    def inspect_page():
+        return render_template("inspect.html")
+
+    @app.post("/api/inspect")
+    def inspect_file():
+        uploaded = request.files.get("file")
+        if uploaded is None or not uploaded.filename:
+            return jsonify(error="Choose a .pcc file to inspect."), 400
+        action = request.form.get("action")
+        if action and action not in INSPECTOR_ACTIONS:
+            return jsonify(error="Unknown corruption action."), 400
+
+        with tempfile.TemporaryDirectory(prefix="inspect-") as temp_dir:
+            source_path = Path(temp_dir) / "source.pcc"
+            uploaded.save(source_path)
+            try:
+                with source_path.open("rb") as source:
+                    inspection = _inspect_pcc(source)
+            except PCCFormatError as error:
+                return jsonify(error=error.public_message), 400
+            end_record_offset = inspection.pop("_end_record_offset")
+            if not action:
+                return jsonify(inspection)
+
+            damaged_path = Path(temp_dir) / "damaged.pcc"
+            output_path = Path(temp_dir) / "decompressed.out"
+            try:
+                _make_corrupt_copy(
+                    source_path, damaged_path, action, end_record_offset
+                )
+                completed = subprocess.run(
+                    [
+                        app.config["PRESSLINE_BINARY"],
+                        "decompress",
+                        str(damaged_path),
+                        str(output_path),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    shell=False,
+                    timeout=120,
+                )
+                return jsonify(
+                    action=action,
+                    exit_code=completed.returncode,
+                    error_message=completed.stderr.strip(),
+                    rejected=completed.returncode == 3,
+                    decompressed=completed.returncode == 0,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                app.logger.exception("pressline corruption test failed")
+                return jsonify(error="Could not complete the corruption test."), 500
 
     @app.post("/api/process")
     def process_file():

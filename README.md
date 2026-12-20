@@ -25,6 +25,7 @@ coordination rather than codec complexity.
 - Byte-identical compressed output at any thread count.
 - Clean ThreadSanitizer, AddressSanitizer, and valgrind runs.
 - A live web UI with an animated view of pipeline progress.
+- A PCC2 File Inspector with per-chunk storage details and a corruption lab.
 
 ## Skills demonstrated
 
@@ -142,6 +143,9 @@ the Windows browser when run from WSL. The page supports compression and
 decompression, displays size/ratio/time/peak-memory statistics, and benchmarks
 serial against 1, 2, 4 and 8 worker threads. For compression, the pipeline
 view streams `--events` from pressline and lets you adjust the replay speed.
+The **Inspector** page validates `.pcc` files in Python, shows chunk methods
+and sizes, and runs temporary corruption examples through the existing
+decompressor.
 
 Run the Python UI tests after installing Flask with:
 

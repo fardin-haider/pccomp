@@ -1,5 +1,6 @@
 import json
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,15 @@ from ui.app import _run_process, create_app
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def pcc_record(method, raw_length, payload):
+    return struct.pack("<BII", method, raw_length, len(payload)) + payload
+
+
+def valid_pcc():
+    chunks = pcc_record(0, 3, b"abc") + pcc_record(1, 3, b"\x03z")
+    return b"PCC2" + chunks + pcc_record(0xFF, 2, struct.pack("<Q", 6))
 
 
 class UiAppTests(unittest.TestCase):
@@ -54,6 +64,113 @@ class UiAppTests(unittest.TestCase):
         self.assertIn('name="runs" min="1" max="25" value="5"', page)
         self.assertIn("Small inputs are dominated by process start-up", page)
         self.assertIn("Watch your data move.", page)
+        self.assertIn('href="/inspect"', page)
+
+    def test_inspector_page_has_active_navigation_and_corruption_lab(self):
+        response = self.client.get("/inspect")
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn('href="/"', page)
+        self.assertIn('href="/inspect" class="active" aria-current="page"', page)
+        self.assertIn("Every file ends with an end record, so even a cut between two records is caught.", page)
+        self.assertIn('data-action="cut_before_end"', page)
+
+    def test_inspects_valid_pcc2_file(self):
+        response = self.client.post(
+            "/api/inspect",
+            data={"file": (BytesIO(valid_pcc()), "sample.pcc")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertEqual(result["magic"], "PCC2")
+        self.assertEqual(result["total_chunks"], 2)
+        self.assertEqual(result["total_original_size"], 6)
+        self.assertEqual(result["total_stored_size"], len(valid_pcc()))
+        self.assertEqual((result["rle_chunks"], result["raw_chunks"]), (1, 1))
+        self.assertEqual([chunk["method"] for chunk in result["chunks"]], ["RAW", "RLE"])
+        self.assertEqual(
+            [(chunk["original_length"], chunk["stored_length"]) for chunk in result["chunks"]],
+            [(3, 3), (3, 2)],
+        )
+
+    def test_inspector_rejects_bad_magic_with_record_and_offset(self):
+        invalid = b"NOPE" + valid_pcc()[4:]
+        response = self.client.post(
+            "/api/inspect",
+            data={"file": (BytesIO(invalid), "bad.pcc")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "corrupt input at record 0 (byte offset 0): not a .pcc file (bad magic)",
+            response.get_json()["error"],
+        )
+
+    def test_inspector_rejects_truncated_file_with_record_and_offset(self):
+        invalid = valid_pcc()[:-1]
+        response = self.client.post(
+            "/api/inspect",
+            data={"file": (BytesIO(invalid), "truncated.pcc")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "corrupt input at record 2 (byte offset 27): truncated end record",
+            response.get_json()["error"],
+        )
+
+    def test_inspector_rejects_end_record_mismatch(self):
+        invalid = bytearray(valid_pcc())
+        struct.pack_into("<I", invalid, 28, 3)
+        response = self.client.post(
+            "/api/inspect",
+            data={"file": (BytesIO(invalid), "mismatch.pcc")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "corrupt input at record 2 (byte offset 27): "
+            "end record does not match the data (chunk count or size)",
+            response.get_json()["error"],
+        )
+
+    def test_inspector_rejects_trailing_bytes(self):
+        response = self.client.post(
+            "/api/inspect",
+            data={"file": (BytesIO(valid_pcc() + b"x"), "trailing.pcc")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "corrupt input at record 2 (byte offset 27): extra bytes after the end record",
+            response.get_json()["error"],
+        )
+
+    def test_corruption_lab_runs_all_four_actions(self):
+        for action in (
+            "truncate_halfway",
+            "cut_before_end",
+            "flip_byte",
+            "append_bytes",
+        ):
+            with self.subTest(action=action):
+                response = self.client.post(
+                    "/api/inspect",
+                    data={
+                        "action": action,
+                        "file": (BytesIO(valid_pcc()), "sample.pcc"),
+                    },
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(response.status_code, 200)
+                result = response.get_json()
+                self.assertIn(result["exit_code"], (0, 3))
+                self.assertEqual(result["rejected"], result["exit_code"] == 3)
+                self.assertEqual(result["decompressed"], result["exit_code"] == 0)
+                if result["exit_code"] == 3:
+                    self.assertIn("corrupt input at record", result["error_message"])
+        self.assertEqual(list(Path(self.temp_dir.name).iterdir()), [])
 
     @staticmethod
     def events(response):
