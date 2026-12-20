@@ -36,7 +36,9 @@ INSPECTOR_ACTIONS = {
 
 
 class PCCFormatError(Exception):
-    pass
+    def __init__(self, public_message):
+        super().__init__(public_message)
+        self.public_message = public_message
 
 
 def _integer(form, name, default, minimum, maximum):
@@ -311,7 +313,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                 with source_path.open("rb") as source:
                     inspection = _inspect_pcc(source)
             except PCCFormatError as error:
-                return jsonify(error=str(error)), 400
+                return jsonify(error=error.public_message), 400
             end_record_offset = inspection.pop("_end_record_offset")
             if not action:
                 return jsonify(inspection)
