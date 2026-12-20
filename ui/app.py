@@ -35,6 +35,10 @@ INSPECTOR_ACTIONS = {
 }
 
 
+class PCCFormatError(Exception):
+    pass
+
+
 def _integer(form, name, default, minimum, maximum):
     value = form.get(name, str(default))
     try:
@@ -120,7 +124,7 @@ def _inspect_pcc(stream):
     stream.seek(0)
 
     def invalid(record, offset, reason):
-        raise ValueError(
+        raise PCCFormatError(
             f"corrupt input at record {record} (byte offset {offset}): {reason}"
         )
 
@@ -306,7 +310,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
             try:
                 with source_path.open("rb") as source:
                     inspection = _inspect_pcc(source)
-            except ValueError as error:
+            except PCCFormatError as error:
                 return jsonify(error=str(error)), 400
             end_record_offset = inspection.pop("_end_record_offset")
             if not action:
