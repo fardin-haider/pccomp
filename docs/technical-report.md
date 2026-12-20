@@ -230,6 +230,12 @@ The UI starts the C program with `--events` to receive pipeline progress.
 With that flag, `pressline` reports progress events to stderr.
 The events stream does not replace the compressed output.
 
+The File Inspector parses the PCC2 header, chunk records, and end record in Python.
+It reports the original and stored sizes and the storage method of each chunk.
+A method-coloured chunk map and a scrollable table make record details easy to review.
+The corruption lab submits temporary damaged copies to the existing decompressor.
+The browser limits the displayed chunk details to the first 500 records.
+
 ## 6. Benchmark results
 
 I reproduce the benchmark with `make bench` (or `make bench SIZE=200 RUNS=3`).

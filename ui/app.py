@@ -133,6 +133,8 @@ def _inspect_pcc(stream):
     offset = len(PCC_MAGIC)
     chunks = []
     total_original_size = 0
+    rle_chunks = 0
+    raw_chunks = 0
     while True:
         record_offset = offset
         header = stream.read(PCC_RECORD_HEADER_SIZE)
@@ -167,6 +169,8 @@ def _inspect_pcc(stream):
                 "total_original_size": total_original_size,
                 "total_stored_size": stored_size,
                 "ratio": stored_size / total_original_size if total_original_size else 0,
+                "rle_chunks": rle_chunks,
+                "raw_chunks": raw_chunks,
                 "chunks": chunks,
                 "_end_record_offset": record_offset,
             }
@@ -227,6 +231,10 @@ def _inspect_pcc(stream):
             "ratio": payload_length / raw_length,
         })
         total_original_size += raw_length
+        if method == "RLE":
+            rle_chunks += 1
+        else:
+            raw_chunks += 1
 
 
 def _copy_prefix(source, destination, length):
