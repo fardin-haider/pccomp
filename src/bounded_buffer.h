@@ -1,5 +1,5 @@
-#ifndef PCCOMP_BOUNDED_BUFFER_H
-#define PCCOMP_BOUNDED_BUFFER_H
+#ifndef PRESSLINE_BOUNDED_BUFFER_H
+#define PRESSLINE_BOUNDED_BUFFER_H
 
 /* Producer-consumer bounded buffer (docs/ARCHITECTURE.md §3.3, §4).
  * Classic textbook solution: `empty` counts free slots, `full` counts filled

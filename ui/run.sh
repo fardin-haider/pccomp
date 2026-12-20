@@ -2,7 +2,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-make pccomp
+make pressline
 URL=http://127.0.0.1:5000
 PYTHON=python3
 if [ -x "$ROOT/.venv/bin/python3" ]; then
@@ -37,5 +37,5 @@ if grep -qi microsoft /proc/version 2>/dev/null; then
     fi
 fi
 
-echo "pccomp UI listening at $URL (Ctrl+C to stop)"
+echo "pressline UI listening at $URL (Ctrl+C to stop)"
 wait "$server_pid"

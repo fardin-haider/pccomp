@@ -1,5 +1,5 @@
-#ifndef PCCOMP_PIPELINE_H
-#define PCCOMP_PIPELINE_H
+#ifndef PRESSLINE_PIPELINE_H
+#define PRESSLINE_PIPELINE_H
 
 /* Threaded compression pipeline (docs/ARCHITECTURE.md §3, Phase 3):
  *   producer thread -> bounded buffer -> N worker threads -> results ring

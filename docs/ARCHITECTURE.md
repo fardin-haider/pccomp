@@ -1,4 +1,4 @@
-# pccomp: Parallel Chunked Run-Length File Compressor
+# pressline: Parallel Chunked Run-Length File Compressor
 
 Architecture and phased build plan for the CSE323 Operating Systems project (Option 1).
 
@@ -26,7 +26,7 @@ Build tooling: `make`, `gcc`, optional `valgrind` and ThreadSanitizer.
 
 ## 2. OS concepts mapped to the code
 
-| Course topic (chapter) | Where it appears in pccomp |
+| Course topic (chapter) | Where it appears in pressline |
 |---|---|
 | Threads (Ch4) | One producer thread, N worker threads, main thread acts as the ordered writer |
 | Process synchronization (Ch6) | Bounded buffer with `empty`/`full` semaphores and a mutex |
@@ -200,9 +200,9 @@ Phase 4 change (format v2, magic `PCC1` -> `PCC2`): the end record was added bec
 ## 6. Command-line interface
 
 ```
-pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
-pccomp decompress [-v] INPUT OUTPUT
-pccomp --help | --version
+pressline compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
+pressline decompress [-v] INPUT OUTPUT
+pressline --help | --version
 ```
 
 | Option | Default | Range | Meaning |
@@ -222,10 +222,10 @@ Exit codes: `0` success, `1` usage error, `2` I/O error, `3` corrupt input (deco
 Verbose output example (what the report will quote):
 
 ```
-pccomp: 10485760 bytes -> 1331200 bytes (ratio 0.127), 160 chunks
-pccomp: threads=4 chunk=64KiB window=8
-pccomp: worker 0: 41 chunks   worker 1: 40 chunks   worker 2: 40 chunks   worker 3: 39 chunks
-pccomp: elapsed 0.214 s
+pressline: 10485760 bytes -> 1331200 bytes (ratio 0.127), 160 chunks
+pressline: threads=4 chunk=64KiB window=8
+pressline: worker 0: 41 chunks   worker 1: 40 chunks   worker 2: 40 chunks   worker 3: 39 chunks
+pressline: elapsed 0.214 s
 ```
 
 ---
@@ -233,7 +233,7 @@ pccomp: elapsed 0.214 s
 ## 7. Source layout
 
 ```
-pccomp/
+pressline/
 ├── CLAUDE.md                  # instructions for Claude Code (see §9)
 ├── README.md                  # build, usage, example output
 ├── Makefile                   # targets: all, test, tsan, clean
@@ -266,7 +266,7 @@ Each phase ends with a **check** that must pass before the next phase starts. Co
 
 - Create the repository and the layout in §7. Write `Makefile` with `all`, `test`, `tsan`, `clean`.
 - Write `CLAUDE.md` (see §9).
-- **Check:** `make` builds an empty `pccomp` binary without warnings (`-Wall -Wextra -Werror`).
+- **Check:** `make` builds an empty `pressline` binary without warnings (`-Wall -Wextra -Werror`).
 
 ### Phase 1: Single-threaded baseline (≈2 h)
 
@@ -298,7 +298,7 @@ Each phase ends with a **check** that must pass before the next phase starts. Co
 - Full option parsing (`-t`, `-c`, `-w`, `-v`, `--help`, `--version`).
 - Per-worker counters and timing (`clock_gettime`), verbose output in the format of §6.
 - Exit codes from §6. Clear messages for missing files, unwritable outputs, and corrupt input.
-- **Check:** `pccomp decompress` on a truncated or corrupted `.pcc` exits with code 3 and never crashes.
+- **Check:** `pressline decompress` on a truncated or corrupted `.pcc` exits with code 3 and never crashes.
 
 ### Phase 5: Testing and hardening (≈2 h)
 
@@ -331,7 +331,7 @@ Each phase ends with a **check** that must pass before the next phase starts. Co
 Put this in `CLAUDE.md` at the repo root so every session starts with the same rules:
 
 ```
-# pccomp: project rules
+# pressline: project rules
 - Language: C11, POSIX threads. Compile with -std=c11 -Wall -Wextra -Werror -pedantic.
 - Do not add dependencies. Only libc and pthreads.
 - Each phase in docs/ARCHITECTURE.md §8 must pass its check before the next phase starts.

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class UiAppTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.app = create_app(ROOT / "pccomp", self.temp_dir.name)
+        self.app = create_app(ROOT / "pressline", self.temp_dir.name)
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
 

@@ -16,26 +16,26 @@ RUNS=${2:-3}
 shift 2 2>/dev/null || shift $#
 THREADS=${*:-1 2 4 8}
 DIR=${BENCH_DIR:-/tmp}
-BIN=./pccomp
+BIN=./pressline
 GEN=./build/gen_input
-IN=$DIR/pccomp-bench-${SIZE}M.bin
-OUT=$DIR/pccomp-bench.pcc
-REF=$DIR/pccomp-bench-ref.pcc
+IN=$DIR/pressline-bench-${SIZE}M.bin
+OUT=$DIR/pressline-bench.pcc
+REF=$DIR/pressline-bench-ref.pcc
 RESULTS=bench/results.md
 
-[ -x "$BIN" ] && [ -x "$GEN" ] || { echo "run 'make bench' (builds ./pccomp and $GEN)"; exit 1; }
+[ -x "$BIN" ] && [ -x "$GEN" ] || { echo "run 'make bench' (builds ./pressline and $GEN)"; exit 1; }
 
 if [ ! -f "$IN" ] || [ "$(wc -c < "$IN")" -ne $((SIZE * 1024 * 1024)) ]; then
     echo "generating $SIZE MiB input in $IN ..."
     "$GEN" "$SIZE" | head -c $((SIZE * 1024 * 1024)) > "$IN" || exit 1
 fi
 
-# One run: prints "elapsed_s peak_MiB" from pccomp -v.
+# One run: prints "elapsed_s peak_MiB" from pressline -v.
 run() { # options...
-    "$BIN" compress -v "$@" "$IN" "$OUT" 2> "$DIR/pccomp-bench.log" || {
-        echo "pccomp failed:"; cat "$DIR/pccomp-bench.log"; exit 1; }
+    "$BIN" compress -v "$@" "$IN" "$OUT" 2> "$DIR/pressline-bench.log" || {
+        echo "pressline failed:"; cat "$DIR/pressline-bench.log"; exit 1; }
     awk '/elapsed/ { t = $3 } /peak memory/ { m = $4 } END { print t, m }' \
-        "$DIR/pccomp-bench.log"
+        "$DIR/pressline-bench.log"
 }
 
 median() { # values on stdin, one per line
@@ -51,7 +51,7 @@ cpu=$(awk -F': ' '/model name/ { print $2; exit }' /proc/cpuinfo 2>/dev/null)
 cores=$(getconf _NPROCESSORS_ONLN)
 
 {
-echo "# pccomp benchmark"
+echo "# pressline benchmark"
 echo
 echo "- Date: $(date -u '+%Y-%m-%d %H:%M UTC')"
 echo "- Machine: $cpu, $cores online CPUs, $(uname -sm)"
@@ -64,19 +64,19 @@ echo "|---|---:|---:|---:|---:|"
 
 base=""
 for mode in serial $THREADS; do
-    : > "$DIR/pccomp-bench.times"
-    : > "$DIR/pccomp-bench.mem"
+    : > "$DIR/pressline-bench.times"
+    : > "$DIR/pressline-bench.mem"
     i=1
     while [ $i -le "$RUNS" ]; do
         if [ "$mode" = serial ]; then set -- -s; else set -- -t "$mode"; fi
         r=$(run "$@")
-        echo "${r% *}" >> "$DIR/pccomp-bench.times"
-        echo "${r#* }" >> "$DIR/pccomp-bench.mem"
+        echo "${r% *}" >> "$DIR/pressline-bench.times"
+        echo "${r#* }" >> "$DIR/pressline-bench.mem"
         cmp -s "$REF" "$OUT" || { echo "FAIL: output of $mode differs from serial"; exit 1; }
         i=$((i + 1))
     done
-    t=$(median < "$DIR/pccomp-bench.times")
-    m=$(sort -n "$DIR/pccomp-bench.mem" | tail -1)
+    t=$(median < "$DIR/pressline-bench.times")
+    m=$(sort -n "$DIR/pressline-bench.mem" | tail -1)
     [ "$mode" = 1 ] && base=$t
     if [ "$mode" = serial ]; then label="serial (-s, no threads)"; else label="$mode thread(s)"; fi
     if [ -n "$base" ]; then
@@ -87,7 +87,7 @@ for mode in serial $THREADS; do
     mbs=$(awk -v s="$SIZE" -v t="$t" 'BEGIN { printf "%.0f", s / t }')
     printf '| %s | %.3f | %s | %s | %.1f |\n' "$label" "$t" "$mbs" "$sp" "$m" >> "$RESULTS.tmp"
     printf '  %-24s median %.3f s  (%s runs: %s)\n' "$label" "$t" "$RUNS" \
-        "$(tr '\n' ' ' < "$DIR/pccomp-bench.times")"
+        "$(tr '\n' ' ' < "$DIR/pressline-bench.times")"
 done
 
 # Second table: how chunk size changes the cost of synchronisation. Each chunk
@@ -104,16 +104,16 @@ echo "|---:|---:|---:|---:|---:|"
 for c in ${CHUNKS:-16 64 256 1024}; do
     "$BIN" compress -s -c "$c" "$IN" "$REF" || exit 1
     for mode in serial threads; do
-        : > "$DIR/pccomp-bench.times"
+        : > "$DIR/pressline-bench.times"
         i=1
         while [ $i -le "$RUNS" ]; do
             if [ $mode = serial ]; then set -- -s -c "$c"; else set -- -t "$SWEEP_T" -c "$c"; fi
             r=$(run "$@")
-            echo "${r% *}" >> "$DIR/pccomp-bench.times"
+            echo "${r% *}" >> "$DIR/pressline-bench.times"
             cmp -s "$REF" "$OUT" || { echo "FAIL: -c $c $mode output differs"; exit 1; }
             i=$((i + 1))
         done
-        eval "t_$mode=\$(median < \"\$DIR/pccomp-bench.times\")"
+        eval "t_$mode=\$(median < \"\$DIR/pressline-bench.times\")"
     done
     n=$(( (SIZE * 1024 + c - 1) / c ))
     sp=$(awk -v a="$t_serial" -v b="$t_threads" 'BEGIN { printf "%.2fx", a / b }')
@@ -126,7 +126,7 @@ done
 # workers get ahead of the writer and only the window semaphore stops them.
 # Needs GNU dd (iflag=fullblock); skipped elsewhere.
 if dd if=/dev/zero of=/dev/null bs=1 count=1 iflag=fullblock 2>/dev/null; then
-    FIFO=$DIR/pccomp-bench.fifo
+    FIFO=$DIR/pressline-bench.fifo
     {
     echo
     echo "Window size vs peak memory with a slow writer (output drained at ~50 MiB/s, $SWEEP_T threads, 1024 KiB chunks, one run each):"
@@ -138,10 +138,10 @@ if dd if=/dev/zero of=/dev/null bs=1 count=1 iflag=fullblock 2>/dev/null; then
         rm -f "$FIFO"; mkfifo "$FIFO" || break
         ( while [ "$(dd bs=1048576 count=1 iflag=fullblock 2>/dev/null | wc -c)" -gt 0 ]; do
               sleep 0.02; done < "$FIFO" ) &
-        "$BIN" compress -v -t "$SWEEP_T" -c 1024 -w "$w" "$IN" "$FIFO" 2> "$DIR/pccomp-bench.log" ||
-            { echo "pccomp failed:"; cat "$DIR/pccomp-bench.log"; exit 1; }
+        "$BIN" compress -v -t "$SWEEP_T" -c 1024 -w "$w" "$IN" "$FIFO" 2> "$DIR/pressline-bench.log" ||
+            { echo "pressline failed:"; cat "$DIR/pressline-bench.log"; exit 1; }
         wait
-        r=$(awk '/elapsed/ { t = $3 } /peak memory/ { m = $4 } END { print t, m }' "$DIR/pccomp-bench.log")
+        r=$(awk '/elapsed/ { t = $3 } /peak memory/ { m = $4 } END { print t, m }' "$DIR/pressline-bench.log")
         printf '| %s | %.1f | %.3f |\n' "$w" "${r#* }" "${r% *}" >> "$RESULTS.tmp"
         printf '  window %-5s slow writer  peak %s MiB\n' "$w" "${r#* }"
     done
@@ -151,4 +151,4 @@ fi
 mv "$RESULTS.tmp" "$RESULTS"
 echo
 cat "$RESULTS"
-rm -f "$OUT" "$REF" "$DIR/pccomp-bench.log" "$DIR/pccomp-bench.times" "$DIR/pccomp-bench.mem"
+rm -f "$OUT" "$REF" "$DIR/pressline-bench.log" "$DIR/pressline-bench.times" "$DIR/pressline-bench.mem"

@@ -1,4 +1,4 @@
-# pccomp benchmark
+# pressline benchmark
 
 - Date: 2026-12-17 11:07 UTC
 - Machine: 11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz, 8 online CPUs, Linux x86_64

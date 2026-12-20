@@ -1,4 +1,4 @@
-/* pccomp entry point: option parsing, dispatch, error messages and stats.
+/* pressline entry point: option parsing, dispatch, error messages and stats.
  * compress runs the threaded pipeline (src/pipeline.c); -s keeps the Phase 1
  * single-threaded loop as the correctness baseline. decompress is serial. */
 
@@ -17,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PCCOMP_VERSION "1.0.0"
+#define PRESSLINE_VERSION "1.0.0"
 
 enum { EXIT_USAGE = 1, EXIT_IO = 2, EXIT_CORRUPT = 3, EXIT_INTERNAL = 4 };
 
@@ -42,9 +42,9 @@ typedef struct Job {
 static void usage(FILE *to)
 {
     fprintf(to,
-        "usage: pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT\n"
-        "       pccomp decompress [-v] INPUT OUTPUT\n"
-        "       pccomp --help | --version\n"
+        "usage: pressline compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT\n"
+        "       pressline decompress [-v] INPUT OUTPUT\n"
+        "       pressline --help | --version\n"
         "\n"
         "options:\n"
         "  -t THREADS    worker threads, 1-%d (default: online CPUs)\n"
@@ -321,7 +321,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
-        printf("pccomp %s (.pcc format %s)\n", PCCOMP_VERSION, PCC_MAGIC);
+        printf("pressline %s (.pcc format %s)\n", PRESSLINE_VERSION, PCC_MAGIC);
         return 0;
     }
     if (argc < 2) {

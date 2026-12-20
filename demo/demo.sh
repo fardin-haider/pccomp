@@ -1,14 +1,14 @@
 #!/bin/sh
-# Guided demo of pccomp (about 2-3 minutes). Run from the repo root:
+# Guided demo of pressline (about 2-3 minutes). Run from the repo root:
 #     sh demo/demo.sh            # pauses before each step (press Enter)
 #     sh demo/demo.sh --no-pause # runs straight through
 # Every command is printed before it runs, so the screen recording shows it.
-# Files go to $DEMO_DIR (default /tmp/pccomp-demo); nothing in the repo changes
-# except the build/ folder and ./pccomp.
+# Files go to $DEMO_DIR (default /tmp/pressline-demo); nothing in the repo changes
+# except the build/ folder and ./pressline.
 set -u
 PAUSE=1
 [ "${1:-}" = "--no-pause" ] && PAUSE=0
-D=${DEMO_DIR:-/tmp/pccomp-demo}
+D=${DEMO_DIR:-/tmp/pressline-demo}
 SIZE=100                                    # MiB of demo input
 
 step() { # title
@@ -21,13 +21,13 @@ run() { # command... : print it, then run it
 }
 die() { echo "demo: $*"; exit 1; }
 
-[ -f src/pipeline.c ] || die "run this from the pccomp folder (where the Makefile is)"
+[ -f src/pipeline.c ] || die "run this from the pressline folder (where the Makefile is)"
 mkdir -p "$D" || die "cannot create $D"
 
 step "1. Build (warnings are errors: -Wall -Wextra -Werror -pedantic)"
 run make || die "build failed"
 run make build/gen_input >/dev/null || die "build of the input generator failed"
-run ./pccomp --version
+run ./pressline --version
 
 step "2. Make a ${SIZE} MiB test file (runs + noise, same bytes on every machine)"
 printf '\033[36m$ ./build/gen_input %s | head -c %s > %s\033[0m\n' $SIZE $((SIZE * 1024 * 1024)) "$D/input.bin"
@@ -35,22 +35,22 @@ printf '\033[36m$ ./build/gen_input %s | head -c %s > %s\033[0m\n' $SIZE $((SIZE
 run ls -lh "$D/input.bin"
 
 step "3. Compress with 1 worker thread (-v prints the stats)"
-run ./pccomp compress -v -t 1 "$D/input.bin" "$D/t1.pcc" || die "compress failed"
+run ./pressline compress -v -t 1 "$D/input.bin" "$D/t1.pcc" || die "compress failed"
 
 step "4. Compress with 4 worker threads: work spreads over the workers"
-run ./pccomp compress -v -t 4 "$D/input.bin" "$D/t4.pcc" || die "compress failed"
+run ./pressline compress -v -t 4 "$D/input.bin" "$D/t4.pcc" || die "compress failed"
 
 step "5. Same output whatever the thread count (ordered writer)"
 run cmp "$D/t1.pcc" "$D/t4.pcc" && echo "identical: 1 thread and 4 threads give the same bytes"
 
 step "6. Round trip: decompress and compare with the original"
-run ./pccomp decompress -v "$D/t4.pcc" "$D/restored.bin" || die "decompress failed"
+run ./pressline decompress -v "$D/t4.pcc" "$D/restored.bin" || die "decompress failed"
 run cmp "$D/input.bin" "$D/restored.bin" && echo "round trip OK: restored file is byte-identical"
 run ls -lh "$D/input.bin" "$D/t4.pcc"
 
 step "7. Corrupt input is rejected with exit code 3, never a crash"
 head -c 1000000 "$D/t4.pcc" > "$D/truncated.pcc"
-run ./pccomp decompress "$D/truncated.pcc" "$D/x.bin"
+run ./pressline decompress "$D/truncated.pcc" "$D/x.bin"
 echo "exit code: $?"
 
 step "8. Thread safety: the pipeline tests under ThreadSanitizer"
