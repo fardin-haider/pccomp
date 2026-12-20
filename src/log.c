@@ -11,7 +11,7 @@ static void vlog(const char *fmt, va_list ap)
 {
     char buf[512];
     vsnprintf(buf, sizeof buf, fmt, ap);
-    fprintf(stderr, "pccomp: %s\n", buf);
+    fprintf(stderr, "pressline: %s\n", buf);
 }
 
 void log_verbose(const char *fmt, ...)

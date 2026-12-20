@@ -1,5 +1,5 @@
-#ifndef PCCOMP_RLE_H
-#define PCCOMP_RLE_H
+#ifndef PRESSLINE_RLE_H
+#define PRESSLINE_RLE_H
 
 #include <stddef.h>
 

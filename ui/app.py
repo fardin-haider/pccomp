@@ -15,10 +15,10 @@ from werkzeug.utils import secure_filename
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_BINARY = ROOT / "pccomp"
-EVENT_PREFIX = "PCCOMP_EVENT "
+DEFAULT_BINARY = ROOT / "pressline"
+EVENT_PREFIX = "PRESSLINE_EVENT "
 STATS_RE = re.compile(r"(\d+) bytes -> (\d+) bytes \(ratio ([\d.]+)\), (\d+) chunks")
-TIME_MEMORY_RE = re.compile(r"PCCOMP_PEAK_MEMORY_KIB=(\d+)")
+TIME_MEMORY_RE = re.compile(r"PRESSLINE_PEAK_MEMORY_KIB=(\d+)")
 TIME_COMMAND = shutil.which("time")
 
 
@@ -82,7 +82,7 @@ def _process_command(command):
     return [
         TIME_COMMAND,
         "-f",
-        "PCCOMP_PEAK_MEMORY_KIB=%M",
+        "PRESSLINE_PEAK_MEMORY_KIB=%M",
         "--",
         *command,
     ]
@@ -104,9 +104,9 @@ def _run_process(command):
 def create_app(binary=DEFAULT_BINARY, output_dir=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
-    app.config["PCCOMP_BINARY"] = str(binary)
+    app.config["PRESSLINE_BINARY"] = str(binary)
     app.config["OUTPUT_DIR"] = Path(
-        output_dir or tempfile.mkdtemp(prefix="pccomp-ui-")
+        output_dir or tempfile.mkdtemp(prefix="pressline-ui-")
     ).resolve()
     app.config["OUTPUT_DIR"].mkdir(parents=True, exist_ok=True)
     app.config["OUTPUTS"] = {}
@@ -147,7 +147,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
 
         if mode == "compress":
             command = [
-                app.config["PCCOMP_BINARY"],
+                app.config["PRESSLINE_BINARY"],
                 "compress",
                 "-t",
                 str(threads),
@@ -162,7 +162,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
             ]
         else:
             command = [
-                app.config["PCCOMP_BINARY"],
+                app.config["PRESSLINE_BINARY"],
                 "decompress",
                 "-v",
                 str(input_path),
@@ -228,13 +228,13 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                     payload = {
                         "type": "complete",
                         "ok": False,
-                        "error": "\n".join(lines) or f"pccomp exited with code {return_code}",
+                        "error": "\n".join(lines) or f"pressline exited with code {return_code}",
                         "exit_code": return_code,
                         "metrics": metrics,
                     }
                 yield "data: " + json.dumps(payload) + "\n\n"
             except OSError:
-                app.logger.exception("pccomp processing failed")
+                app.logger.exception("pressline processing failed")
                 yield "data: " + json.dumps(
                     {
                         "type": "complete",
@@ -297,7 +297,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                 for run in range(runs):
                     output_path = job_dir / f"result-{index}-{run}.pcc"
                     command = [
-                        app.config["PCCOMP_BINARY"], *options, str(input_path), str(output_path)
+                        app.config["PRESSLINE_BINARY"], *options, str(input_path), str(output_path)
                     ]
                     started = time.perf_counter()
                     return_code, stderr, peak_memory_mib = _run_process(command)
@@ -306,7 +306,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                         metrics["peak_memory_mib"] = peak_memory_mib
                     if return_code != 0:
                         return jsonify(
-                            error=stderr.strip() or f"pccomp exited with {return_code}",
+                            error=stderr.strip() or f"pressline exited with {return_code}",
                             label=label,
                         ), 500
                     run_metrics.append(metrics)
@@ -331,7 +331,7 @@ def create_app(binary=DEFAULT_BINARY, output_dir=None):
                 )
             return jsonify(results=results)
         except OSError:
-            app.logger.exception("pccomp benchmark failed")
+            app.logger.exception("pressline benchmark failed")
             return jsonify(error="Could not complete the benchmark due to a local I/O error."), 500
         finally:
             for path in job_dir.iterdir():

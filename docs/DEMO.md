@@ -11,14 +11,14 @@ both runs and noise so the pipeline animation has enough activity:
     . .venv/bin/activate
     python -m pip install -r ui/requirements.txt
     make build/gen_input
-    ./build/gen_input 100 > build/pccomp-demo-input.bin
+    ./build/gen_input 100 > build/pressline-demo-input.bin
 
 Start the recording, then run `./ui/run.sh`. In the browser, choose
-`build/pccomp-demo-input.bin` from the project directory as the input file.
+`build/pressline-demo-input.bin` from the project directory as the input file.
 
 | Step | What to say (roughly) |
 |---|---|
-| 1. Start the UI (20 sec) | "This is pccomp's local web interface. It runs the existing compressor on this machine and shows the pipeline as chunks move through the buffer, worker lanes, and ordered output." |
+| 1. Start the UI (20 sec) | "This is pressline's local web interface. It runs the existing compressor on this machine and shows the pipeline as chunks move through the buffer, worker lanes, and ordered output." |
 | 2. Compress with 4 workers (30 sec) | "I'll compress this sample file with four workers. The input file and worker count are set here; I'll start the pipeline and watch the chunks move." Select the sample file, leave Workers at 4, and click **Start pipeline**. |
 | 3. Animation controls (45 sec) | "The chunks are assigned to workers and the writer emits them in order, even when workers finish at different times. I can pause the replay, advance it one event at a time with Step, and change the speed." Pause the animation, click **Step** once or twice, adjust **Speed**, then resume playback. |
 | 4. Benchmark chart (30 sec) | "The benchmark runs the same file in serial mode and with one, two, four, and eight threads. This chart compares elapsed time, and the results below it show the measurements." Open **Benchmark**, choose the same file, and click **Run benchmark**. Show the chart and results. |
@@ -28,9 +28,9 @@ Start the recording, then run `./ui/run.sh`. In the browser, choose
 
 Terminal checks:
 
-    ./pccomp compress -t 1 build/pccomp-demo-input.bin build/pccomp-one.pcc
-    ./pccomp compress -t 4 build/pccomp-demo-input.bin build/pccomp-four.pcc
-    cmp build/pccomp-one.pcc build/pccomp-four.pcc && echo "outputs are byte-identical"
+    ./pressline compress -t 1 build/pressline-demo-input.bin build/pressline-one.pcc
+    ./pressline compress -t 4 build/pressline-demo-input.bin build/pressline-four.pcc
+    cmp build/pressline-one.pcc build/pressline-four.pcc && echo "outputs are byte-identical"
     make tsan
 
 `sh demo/demo.sh` remains available as an optional terminal-only alternative.

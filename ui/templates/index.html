@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>pccomp · Pipeline</title>
+  <title>pressline · Pipeline</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="pccomp home"><span class="brand-mark">p</span> pccomp</a>
+    <a class="brand" href="/" aria-label="pressline home"><span class="brand-mark">p</span> pressline</a>
     <span class="local-badge"><span></span> LOCAL PROCESSING</span>
   </header>
 
@@ -87,7 +87,7 @@
 
       <aside class="sidebar" aria-label="Processing settings">
         <section class="side-card">
-          <div class="side-heading"><span class="side-icon">⌘</span><div><h2>Settings</h2><p>Choose how to run pccomp.</p></div></div>
+          <div class="side-heading"><span class="side-icon">⌘</span><div><h2>Settings</h2><p>Choose how to run pressline.</p></div></div>
           <form id="process-form">
             <label>Operation
               <select name="mode" id="mode">
@@ -136,7 +136,7 @@
           <p class="benchmark-note">Small inputs are dominated by process start-up; see the technical report for the 200 MiB results.</p>
           <div id="benchmark-results" class="table-wrap"></div>
         </details>
-        <footer>Powered by the existing pccomp binary.</footer>
+        <footer>Powered by the existing pressline binary.</footer>
       </aside>
     </section>
   </main>

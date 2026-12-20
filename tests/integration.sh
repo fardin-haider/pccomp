@@ -2,9 +2,9 @@
 # End-to-end round trips: compress, decompress, cmp.
 # Phase 5 input list round-tripped at 1, 2, 4 and 8 threads, the Phase 3
 # serial-equality check, and the Phase 4 error paths.
-# Usage: sh tests/integration.sh ./pccomp
+# Usage: sh tests/integration.sh ./pressline
 set -u
-BIN=${1:-./pccomp}
+BIN=${1:-./pressline}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail=0
@@ -147,14 +147,14 @@ expect_exit 1 "-t on decompress" "$BIN" decompress -t 2 "$TMP/one.pcc" "$TMP/x"
 expect_exit 1 "--events with serial mode" "$BIN" compress -s --events "$TMP/one" "$TMP/x"
 "$BIN" compress -t 2 -c 4 -w 2 --events "$TMP/one" "$TMP/events.pcc" 2>"$TMP/events.log"
 cmp -s "$TMP/one.pcc" "$TMP/events.pcc" &&
-    grep -q 'PCCOMP_EVENT .*"event":"chunk_read".*"buffer_used".*"window_used"' "$TMP/events.log" &&
-    grep -q 'PCCOMP_EVENT .*"event":"worker_started"' "$TMP/events.log" &&
-    grep -q 'PCCOMP_EVENT .*"event":"worker_finished"' "$TMP/events.log" &&
-    grep -q 'PCCOMP_EVENT .*"event":"chunk_written"' "$TMP/events.log" &&
+    grep -q 'PRESSLINE_EVENT .*"event":"chunk_read".*"buffer_used".*"window_used"' "$TMP/events.log" &&
+    grep -q 'PRESSLINE_EVENT .*"event":"worker_started"' "$TMP/events.log" &&
+    grep -q 'PRESSLINE_EVENT .*"event":"worker_finished"' "$TMP/events.log" &&
+    grep -q 'PRESSLINE_EVENT .*"event":"chunk_written"' "$TMP/events.log" &&
     echo "  ok  --events reports pipeline activity without changing output" ||
     { echo "  FAIL --events output or compressed bytes"; fail=1; }
 "$BIN" compress "$TMP/one" "$TMP/noevents.pcc" 2>"$TMP/noevents.log"
-if grep -q 'PCCOMP_EVENT' "$TMP/noevents.log"; then
+if grep -q 'PRESSLINE_EVENT' "$TMP/noevents.log"; then
     echo "  FAIL events printed without --events"; fail=1
 else
     echo "  ok  pipeline events are silent by default"
@@ -172,7 +172,7 @@ if [ -w /dev/full ]; then
 fi
 head -c $((size - 17)) "$TMP/multi.pcc" > "$TMP/cut.pcc"   # cut exactly before the end record
 msg=$("$BIN" decompress "$TMP/cut.pcc" "$TMP/x" 2>&1)
-case $msg in *"missing end record"*) echo "  ok  truncation message: ${msg#pccomp: }";;
+case $msg in *"missing end record"*) echo "  ok  truncation message: ${msg#pressline: }";;
              *) echo "  FAIL unclear truncation message: $msg"; fail=1;; esac
 
 [ $fail -eq 0 ] && echo "integration: all passed" || echo "integration: FAILED"

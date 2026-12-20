@@ -88,7 +88,7 @@ static void emit_event(Pipeline *p, const char *event, long chunk, int worker,
     window_used = p->window_inflight;
     pthread_mutex_unlock(&p->results_mutex);
     fprintf(stderr,
-            "PCCOMP_EVENT {\"event\":\"%s\",\"time_ms\":%.3f,"
+            "PRESSLINE_EVENT {\"event\":\"%s\",\"time_ms\":%.3f,"
             "\"chunk\":%ld,\"worker\":%d,\"bytes\":%zu,"
             "\"buffer_used\":%zu,\"window_used\":%zu}\n",
             event, elapsed, chunk, worker, bytes, bb_count(&p->bb), window_used);

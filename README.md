@@ -1,4 +1,4 @@
-# pccomp: a parallel file compressor that shows its threads working
+# pressline: a parallel file compressor that shows its threads working
 
 ## Demo video
 
@@ -12,7 +12,7 @@
 
 ## What it is
 
-`pccomp` splits files into chunks and compresses them concurrently with POSIX
+`pressline` splits files into chunks and compresses them concurrently with POSIX
 threads. A writer emits completed chunks in their original order, regardless
 of which worker finishes first. The sliding window keeps memory bounded while
 the workers run. RLE is deliberately simple so the project can focus on thread
@@ -82,7 +82,7 @@ input --> producer --(bounded buffer)--> N workers --(results table)--> writer -
 
 ## Setup on Windows (WSL)
 
-`pccomp` needs Linux (POSIX threads and unnamed semaphores). On Windows, use
+`pressline` needs Linux (POSIX threads and unnamed semaphores). On Windows, use
 WSL. It does not run natively on Windows or on macOS.
 
 1. **Install WSL with Ubuntu** (once). Open PowerShell as Administrator and run:
@@ -100,17 +100,17 @@ WSL. It does not run natively on Windows or on macOS.
 3. **Copy the project into your Linux home folder** and unzip it there. Your
    Windows Downloads folder is visible from Ubuntu under `/mnt/c/Users/<you>/Downloads`:
 
-       cp /mnt/c/Users/<you>/Downloads/pccomp.zip ~
+       cp /mnt/c/Users/<you>/Downloads/pressline.zip ~
        cd ~
-       unzip pccomp.zip
-       cd pccomp
+       unzip pressline.zip
+       cd pressline
 
-   Work inside `~/pccomp`, not under `/mnt/c/...`: it is much faster and
+   Work inside `~/pressline`, not under `/mnt/c/...`: it is much faster and
    avoids permission problems.
 
 ## Build, test, demo
 
-    make                    # build ./pccomp (warnings are errors)
+    make                    # build ./pressline (warnings are errors)
     make test               # all unit tests + end-to-end tests (about 15 s)
     sh demo/demo.sh         # optional terminal-only guided demo
 
@@ -128,7 +128,7 @@ More checks, all optional:
 
 ## Local web UI
 
-The optional Flask UI runs the existing `./pccomp` executable and listens only
+The optional Flask UI runs the existing `./pressline` executable and listens only
 on `127.0.0.1`. From the project directory in WSL, install its Python
 dependency in a virtual environment and start the UI:
 
@@ -137,21 +137,21 @@ dependency in a virtual environment and start the UI:
     python -m pip install -r ui/requirements.txt
     ./ui/run.sh
 
-`ui/run.sh` builds `pccomp` if needed, starts the server, and opens the page in
+`ui/run.sh` builds `pressline` if needed, starts the server, and opens the page in
 the Windows browser when run from WSL. The page supports compression and
 decompression, displays size/ratio/time/peak-memory statistics, and benchmarks
 serial against 1, 2, 4 and 8 worker threads. For compression, the pipeline
-view streams `--events` from pccomp and lets you adjust the replay speed.
+view streams `--events` from pressline and lets you adjust the replay speed.
 
 Run the Python UI tests after installing Flask with:
 
     python -m unittest ui.test_app
 
-## Using pccomp
+## Using pressline
 
-    ./pccomp compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
-    ./pccomp decompress [-v] INPUT OUTPUT
-    ./pccomp --help | --version
+    ./pressline compress   [-t THREADS] [-c CHUNK_KiB] [-w WINDOW] [-s] [-v] [--events] INPUT OUTPUT
+    ./pressline decompress [-v] INPUT OUTPUT
+    ./pressline --help | --version
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -166,13 +166,13 @@ Exit codes: 0 ok, 1 usage error, 2 I/O error, 3 corrupt input, 4 internal error.
 
 Example:
 
-    $ ./pccomp compress -v -t 4 input.bin input.pcc
-    pccomp: 209715200 bytes -> 41427857 bytes (ratio 0.198), 3200 chunks
-    pccomp: threads=4 chunk=64KiB window=8
-    pccomp: worker 0: 809 chunks   worker 1: 784 chunks   worker 2: 797 chunks   worker 3: 810 chunks
-    pccomp: elapsed 0.224 s
-    pccomp: peak memory 2.6 MiB
-    $ ./pccomp decompress input.pcc restored.bin
+    $ ./pressline compress -v -t 4 input.bin input.pcc
+    pressline: 209715200 bytes -> 41427857 bytes (ratio 0.198), 3200 chunks
+    pressline: threads=4 chunk=64KiB window=8
+    pressline: worker 0: 809 chunks   worker 1: 784 chunks   worker 2: 797 chunks   worker 3: 810 chunks
+    pressline: elapsed 0.224 s
+    pressline: peak memory 2.6 MiB
+    $ ./pressline decompress input.pcc restored.bin
     $ cmp input.bin restored.bin && echo identical
     identical
 

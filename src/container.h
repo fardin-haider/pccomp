@@ -1,5 +1,5 @@
-#ifndef PCCOMP_CONTAINER_H
-#define PCCOMP_CONTAINER_H
+#ifndef PRESSLINE_CONTAINER_H
+#define PRESSLINE_CONTAINER_H
 
 /* .pcc container format, see docs/ARCHITECTURE.md §5. */
 

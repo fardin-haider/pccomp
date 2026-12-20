@@ -361,7 +361,7 @@ function showMetrics(metrics, downloadUrl, downloadName) {
     const caption = document.createElement("span");
     caption.textContent = label;
     if (label === "Compressor time") {
-      caption.title = "Wall-clock time of the pccomp run. The animation is a slowed-down replay of recorded events.";
+      caption.title = "Wall-clock time of the pressline run. The animation is a slowed-down replay of recorded events.";
     }
     const strong = document.createElement("strong");
     strong.textContent = value;
@@ -436,7 +436,7 @@ processForm.addEventListener("submit", async (event) => {
   try {
     const response = await fetch("/api/process", { method: "POST", body: new FormData(processForm) });
     const result = await readEventStream(response);
-    if (!result.ok) throw new Error(result.error || `pccomp exited with code ${result.exit_code}`);
+    if (!result.ok) throw new Error(result.error || `pressline exited with code ${result.exit_code}`);
     showMetrics(result.metrics, result.download_url, result.download_name);
     setStatus(processStatus, "Finished successfully.");
     pipelineStatus.textContent = "COMPLETE";

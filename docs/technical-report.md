@@ -1,10 +1,10 @@
-# Technical Report: pccomp, a parallel chunked run-length file compressor
+# Technical Report: pressline, a parallel chunked run-length file compressor
 
 I built this project for CSE323 Operating Systems, Option 1.
 
 ## 1. Overview
 
-I built `pccomp` to compress files by splitting them into fixed-size chunks
+I built `pressline` to compress files by splitting them into fixed-size chunks
 and run-length encoding (RLE) those chunks on several threads at once.
 Decompression restores the exact original bytes. I made the compressor's
 output byte-identical at every thread count, so output from 8 threads matches
@@ -109,7 +109,7 @@ for every thread count.
 **Action.** I put results into a table indexed by chunk id. The writer waits
 on a condition variable (in a `while` loop, to handle spurious wakeups) until
 the result for `next` is ready. I kept the Phase 1 single-threaded baseline as
-`pccomp compress -s` so I can compare threaded output with `cmp`.
+`pressline compress -s` so I can compare threaded output with `cmp`.
 
 **Result.** I compared threaded output with serial output for
 1, 2, 4 and 8 threads, with windows of 1, 2, 2 × threads and 1024. Every
@@ -220,14 +220,14 @@ animation by the selected speed.
 
 ## 5. Web UI and live pipeline view
 
-I built a local Flask web UI to run `pccomp` and show its pipeline.
+I built a local Flask web UI to run `pressline` and show its pipeline.
 It supports both compression and decompression.
 The benchmark chart compares serial compression with threaded runs.
 For compression, an animated pipeline view shows chunks moving through the
 producer, workers, and ordered writer.
 Replay controls let me play, pause, replay, step back, and change speed.
 The UI starts the C program with `--events` to receive pipeline progress.
-With that flag, `pccomp` reports progress events to stderr.
+With that flag, `pressline` reports progress events to stderr.
 The events stream does not replace the compressed output.
 
 ## 6. Benchmark results
@@ -273,8 +273,8 @@ Window size vs peak memory with a slow writer (output drained at about
 
 The context-switch figures in §4.6 come from my separate measurement on a
 50 MiB input:
-`strace -f -c ./pccomp compress -t 1 IN OUT` for the `futex` count, and the
-voluntary context switches (`ru_nvcsw`) of `pccomp compress -s` vs `-t 1`.
+`strace -f -c ./pressline compress -t 1 IN OUT` for the `futex` count, and the
+voluntary context switches (`ru_nvcsw`) of `pressline compress -s` vs `-t 1`.
 
 ## 7. Limitations and future work
 
@@ -296,14 +296,14 @@ gzip or WinRAR.
 I build, test, and check a round trip with:
 
 ```
-make                  # build ./pccomp
+make                  # build ./pressline
 make test             # all tests
-pccomp compress -v -t 4 INPUT OUTPUT.pcc
-pccomp decompress OUTPUT.pcc RESTORED
+pressline compress -v -t 4 INPUT OUTPUT.pcc
+pressline decompress OUTPUT.pcc RESTORED
 cmp INPUT RESTORED
 ```
 
 ## 9. Links
 
-- Source code: https://github.com/fardin-haider/pccomp
+- Source code: https://github.com/fardin-haider/pressline
 - Demo video: VIDEO_URL_HERE
